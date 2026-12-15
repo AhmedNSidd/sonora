@@ -1,0 +1,6 @@
+data/
+config.ini
+*.session
+*.session-journal
+.cache
+__pycache__/

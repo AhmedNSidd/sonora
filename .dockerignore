@@ -1,0 +1,8 @@
+data/
+docs/
+.git/
+.github/
+config.ini
+*.session
+.cache
+__pycache__/

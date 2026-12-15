@@ -1,0 +1,12 @@
+services:
+  sonora:
+    image: ghcr.io/ahmednsidd/sonora:latest
+    container_name: sonora
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Etc/UTC  # your time zone, for log timestamps
+    # Only needed for the optional one-tap reconnect link (see README).
+    # ports:
+    #   - "8080:8080"
