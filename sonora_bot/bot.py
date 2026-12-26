@@ -103,7 +103,7 @@ class Bot:
         if row["status"] == "leaving":
             return await self.tg.send(uid, "You're leaving Sonora. I'll message you when it's done.")
         if row["status"] == "requested":
-            return await self.tg.send(uid, "You've asked to join. I'll message you when you're in.")
+            return await self.tg.send(uid, "You've asked to join. People are added by hand, so it can take a while. I'll message you when you're in.")
         if row["status"] != "approved":
             if self.store.places_taken(self.cfg.owner_id) >= self.cfg.max_users:
                 return await self.tg.send(uid, "Sonora shows what you're playing on Spotify as your Telegram photo. "
@@ -143,7 +143,7 @@ class Bot:
             "Add them under User Management for the app at developer.spotify.com/dashboard, then tap Let them in.",
             [button("I've added them. Let them in", f"ok:{uid}"), button("Turn down", f"no:{uid}")])
         self.store.update(uid, status="requested")
-        await self.tg.send(uid, "Thanks. I've passed it on, and I'll message you when you're in.")
+        await self.tg.send(uid, "Thanks, I've passed it on. People are added by hand, so it can take a while. I'll message you when you're in.")
 
     async def on_button(self, query):
         uid, data = query["from"]["id"], query.get("data", "")
