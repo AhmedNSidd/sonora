@@ -425,9 +425,9 @@ def test_own_photo_set_just_after_the_card_is_not_taken_for_it(tmp_path):
 
 async def pick_my_photo(f):
     f.text(OWNER, "/style")
-    await f.says(OWNER, "What should the song go over")
+    await f.says(OWNER, "How should songs show up")
     f.tap(OWNER, "style:photo")
-    await f.says(OWNER, "go over your photo")
+    await f.says(OWNER, "uses the My photo style")
 
 
 def corner(image):
@@ -444,11 +444,11 @@ def test_songs_over_your_own_photo(tmp_path):
             for n, song in ((2, "Two"), (3, "Three")):
                 f.song = (song, True)
                 await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
-                # Drawn over their real photo, never over the last card
-                expected = card.render(Track(song, song, ["Someone"], None), jpeg(f.own), own=True)
-                assert card.same_picture(f.images[f"card-{n}"], card.fingerprint(expected))
+                # Drawn on their real photo, never on the last card
+                expected = card.render(Track(song, song, ["Someone"], None), jpeg(), jpeg(f.own))
+                assert card.is_card(f.images[f"card-{n}"], card.fingerprint(*expected))
             f.tap(OWNER, "style:art")
-            await f.says(OWNER, "go over the album art, starting")
+            await f.says(OWNER, "uses the Album art style")
             f.song = ("Four", True)
             await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "album art again")
             assert corner(f.images["card-4"]) == "album art"
@@ -473,25 +473,37 @@ def test_copy_of_your_own_photo_is_not_taken_for_the_card(tmp_path, n, own):
     go(t())
 
 
-def test_own_photo_card_needs_a_clear_difference():
-    song = Track("x", "I", ["U"], None)
-    assert card.render_over(song, jpeg((0, 0, 0))) is None and card.render_over(song, jpeg((25, 25, 25))) is None
-    for own in range(0, 256, 5):
-        if image := card.render_over(song, jpeg((own,) * 3)):
-            for change in (-10, 10):  # a copy that's a bit lighter or darker
-                other = jpeg((max(0, min(255, own + change)),) * 3)
-                assert not card.same_picture(other, card.fingerprint(image)), own
+def telegram(image, quality=80):
+    out = io.BytesIO()
+    Image.open(io.BytesIO(image)).resize((640, 640)).save(out, "JPEG", quality=quality)
+    return out.getvalue()
 
 
-def test_own_photo_that_wont_download(tmp_path):
+@pytest.mark.parametrize("cover", [(180, 60, 40), (0, 0, 0), (255, 255, 255), (90, 90, 90)])
+def test_cards_are_recognised_and_own_photos_never_are(cover):
+    for title in ("I", "The Long Way Round to the Harbour (Live at the Pier) [feat. Mira Vale]"):
+        song = Track("x", title, ["U"], None)
+        for own in (0, 8, 25, 60, 105, 128, 180, 255):
+            for photo in (None, jpeg((own,) * 3)):
+                image, text = card.render(song, jpeg(cover), photo)
+                looks = card.fingerprint(image, text)
+                assert card.is_card(telegram(image, 60), looks)
+                for change in (-12, 0, 12):  # the same photo again, or a bit lighter or darker
+                    other = jpeg((max(0, min(255, own + change)),) * 3)
+                    assert card.difference(other, looks)[1] > 1.5 * card.CLOSE, (own, change)
+
+
+def test_own_photo_that_wont_download_is_tried_again(tmp_path):
     async def t():
         async with world(tmp_path, 18350) as f:
             await set_up_owner(f)
             await pick_my_photo(f)
-            f.broken = {"owner-own"}
-            f.song = ("One", True)
-            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card anyway")
-            assert corner(f.images["card-1"]) == "album art"
+            f.broken, f.song = {"owner-own"}, ("One", True)
+            await asyncio.sleep(.5)
+            assert f.cards == 0 and f.photos[OWNER] == ["owner-own"]
+            f.broken = set()
+            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card once it downloads")
+            assert corner(f.images["card-1"]) == "own photo"
     go(t())
 
 
@@ -709,7 +721,7 @@ def test_cards_draw_every_script(title, artist):
     for path, text in ((card.FONT_BOLD, title), (card.FONT_REGULAR, artist)):
         chosen = card.pick_font(path, 40, text).path
         assert {ord(c) for c in text if not c.isspace()} <= card._characters(chosen), chosen
-    assert Image.open(io.BytesIO(card.render(Track("x", title, [artist], None), jpeg()))).size == (800, 800)
+    assert Image.open(io.BytesIO(card.render(Track("x", title, [artist], None), jpeg())[0])).size == (800, 800)
 
 
 def test_no_boxes_for_by():

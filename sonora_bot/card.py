@@ -1,10 +1,9 @@
-"""The now-playing card."""
+"""The now-playing card, and telling it apart from people's own photos."""
 import functools
 import io
-import math
 import os
 import re
-import textwrap
+import struct
 
 from fontTools.ttLib import TTCollection, TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -42,167 +41,126 @@ def drawable(text, font):
     return re.sub(r" {2,}", " ", kept).strip() or text
 
 
-def draw_text_with_shadow(draw, position, text, font, fill, shadow_color=(0, 0, 0, 180), shadow_offset=2, shadow_blur=6, **kwargs):
-    """Draw text with a soft shadow for readability on varying backgrounds."""
-    x, y = position
-    # Draw shadow layers for a soft glow effect
-    for offset in range(shadow_blur, 0, -2):
-        shadow_alpha = int(shadow_color[3] * (1 - offset / shadow_blur))
-        draw.multiline_text((x + shadow_offset, y + shadow_offset + offset // 2),
-                            text, font=font, fill=(*shadow_color[:3], shadow_alpha), **kwargs)
-    # Draw main text
-    draw.multiline_text(position, text, font=font, fill=fill, **kwargs)
+SIZE, Q = 800, 2  # cards are drawn at double size, then shrunk
+GLASS = (14, 14, 18)
+WHITE, SOFT = (255, 255, 255), (228, 228, 232)
 
 
-# Title cleanup: Spotify titles carry extras in brackets or after " - ". Each extra is one of:
-#   credits    "(feat. X, Y)" / "(with X)"         -> moved to the details line, max 2 names
-#   recording  "(Live)" / "- Jamie Jones Remix"     -> moved to the details line (a different recording)
-#   release    "[From GTAVI]" / "- 2011 Remaster"   -> dropped (same recording, release noise)
-#   anything else                                   -> left in the title untouched
-# A bracket at the very start is part of the name ("(I Can't Get No) Satisfaction") and is never touched.
-_FEAT = re.compile(r"^(?:feat\.?|ft\.?|featuring|with)\s+(.+)$", re.I)
-_ALWAYS_RECORDING = re.compile(r"\blive\b|taylor's version", re.I)
-_RELEASE = re.compile(r"\b(?:from|remaster(?:ed)?|radio edit|single version|album version|radio version|"
-                      r"original mix|mono|stereo|deluxe|bonus|explicit|clean)\b", re.I)
-_RECORDING = re.compile(r"\b(?:acoustic|unplugged|demo|remix|mix|version|sped up|slowed|instrumental|"
-                        r"session|recorded)\b", re.I)
+def _shorten(text, font, width):
+    if font.getlength(text) <= width:
+        return text
+    while text and font.getlength(text + "…") > width:
+        text = text[:-1]
+    return text.rstrip() + "…"
 
 
-def _credit_names(text, artists):
-    """Split a credits string into names, using Spotify's artist names so
-    "King Gizzard & the Lizard Wizard" stays whole and "sza" becomes "SZA"."""
-    found, rest = [], text
-    for a in artists:
-        m = re.search(re.escape(a), rest, re.I)
-        if m:
-            found.append((m.start(), a))
-            rest = rest[:m.start()] + " " * len(a) + rest[m.end():]
-    leftover = [x.strip() for x in re.split(r",|&|\band\b", rest) if x.strip()]
-    return [a for _, a in sorted(found)] + leftover
+def _lines(text, font, width):
+    """The text on one line, or two if it needs them."""
+    words, first = text.split(), ""
+    while words and font.getlength(f"{first} {words[0]}".strip()) <= width:
+        first = f"{first} {words.pop(0)}".strip()
+    if not first:  # one very long word, or a script without spaces
+        cut = next((n for n in range(len(text), 0, -1) if font.getlength(text[:n]) <= width), 1)
+        first, words = text[:cut], [text[cut:]] if text[cut:] else []
+    return [first] + ([_shorten(" ".join(words), font, width)] if words else [])
 
 
-def split_title(name, artists):
-    """Returns (title, recording_tags, featured_names). Credits come from the title text,
-    not Spotify's artist list, which also holds co-leads and oddities like "Grand Theft Auto VI"."""
-    title, extras = name, []
-    for m in re.finditer(r"(?<!^)\s*[\(\[]([^\)\]]+)[\)\]]", name):
-        extras.append((m.group(0), m.group(1).strip()))
-    dash = re.search(r"\s-\s([^\(\)\[\]]+)$", name)
-    if dash:
-        extras.append((dash.group(0), dash.group(1).strip()))
-
-    tags, feats = [], []
-    for raw, inner in extras:
-        f = _FEAT.match(inner)
-        if f:
-            feats += _credit_names(f.group(1), artists[1:])
-        elif _ALWAYS_RECORDING.search(inner):
-            tags.append(inner)
-        elif _RELEASE.search(inner):
-            pass
-        elif _RECORDING.search(inner):
-            tags.append(inner)
-        else:
-            continue  # unknown: leave it in the title
-        title = title.replace(raw, "", 1)
-    title = re.sub(r"\s{2,}", " ", title).strip()
-    return (title or name), tags, feats
+def _paste_rounded(img, picture, box, radius):
+    x, y, x2, y2 = box
+    mask = Image.new("L", (x2 - x, y2 - y))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, x2 - x - 1, y2 - y - 1), radius, fill=255)
+    img.paste(picture.resize(mask.size, Image.LANCZOS), (x, y), mask)
 
 
-def details_line(tags, feats, names):
-    parts = list(tags)
-    if feats:
-        parts.append("with " + ", ".join(feats[:names]) + (" and more" if len(feats) > names else ""))
-    return " · ".join(parts)
+def _colour(art):
+    """A dark colour from the cover, for white text to sit on."""
+    colour = art.resize((1, 1), Image.BOX).getpixel((0, 0))
+    return tuple(round(c * 62 / max(*colour, 62)) for c in colour)
 
 
-def create_now_playing_image(picture, song_name, artist_name, tags=(), feats=(), own=False):
-    """Song name, artist and a quiet details line over the album art, or over someone's own photo."""
-    img = Image.open(io.BytesIO(picture)).convert("RGBA")
-    # Resize to a square suitable for Telegram profile pics
-    img = img.resize((800, 800), Image.LANCZOS)
-    if own:
-        # Keep them recognisable: sharp, with the text and most of the shade below their eyes
-        overlay = Image.new("RGBA", img.size, (0, 0, 0, 255))
-        shade = Image.new("L", (1, 800))
-        shade.putdata([round(60 + 125 / (1 + math.exp((430 - y) / 45))) for y in range(800)])
-        overlay.putalpha(shade.resize(img.size))
+def _open(picture):
+    return Image.open(io.BytesIO(picture)).convert("RGB")
+
+
+def render(track, art, photo=None):
+    """The card for a Spotify track, and where its text is. Over someone's own photo, or else a plain colour.
+    The cover and the titles stay as Spotify gives them, as its design rules ask."""
+    art, artists = _open(art), ", ".join(track.artists) or "Unknown Artist"
+    if photo:
+        img, text = _glass(_open(photo), art, track.title, artists)
     else:
-        # Apply blur — enough to soften but keep colors recognizable
-        img = img.filter(ImageFilter.GaussianBlur(radius=8))
-        # Dark overlay for consistent text readability
-        overlay = Image.new("RGBA", img.size, (0, 0, 0, 115))
-    img = Image.alpha_composite(img, overlay).convert("RGBA")
-
-    draw = ImageDraw.Draw(img)
-
-    font_label = pick_font(FONT_BOLD, 28)
-    font_song = pick_font(FONT_BOLD, 64, song_name)
-    font_artist = pick_font(FONT_REGULAR, 44, artist_name)
-    font_details = pick_font(FONT_REGULAR, 30, " ".join([*tags, *feats]))
-
-    def width(text, font):
-        box = draw.multiline_textbbox((0, 0), text, font=font)
-        return box[2] - box[0]
-
-    # Details line: up to two featured names; drop to one if it won't fit on a single line
-    details = drawable(details_line(tags, feats, 2), font_details)
-    if feats and width(details, font_details) > 720:
-        details = drawable(details_line(tags, feats, 1), font_details)
-    if width(details, font_details) > 720:
-        details = textwrap.fill(details, width=40)
-
-    # (text, font, colour, gap below) top to bottom
-    rows = [("CURRENTLY LISTENING TO", font_label, (200, 200, 200, 220), 16),
-            (textwrap.fill(drawable(song_name, font_song), width=18), font_song, (255, 255, 255, 255), 24),
-            (drawable(f"by {artist_name}", font_artist), font_artist, (255, 255, 255, 217), 18)]
-    if details:
-        rows.append((details, font_details, (255, 255, 255, 150), 0))
-
-    boxes = [draw.multiline_textbbox((0, 0), text, font=font) for text, font, _, _ in rows]
-    heights = [b[3] - b[1] for b in boxes]
-    total_h = sum(heights) + sum(gap for *_, gap in rows[:-1])
-
-    # Center the text block vertically (slightly below center for circular crop)
-    y = (800 - total_h) // 2 + 40
-    if own:
-        y = min(520, 710 - total_h)  # lower, but still inside the circle
-    for (text, font, fill, gap), box, h in zip(rows, boxes, heights):
-        draw_text_with_shadow(draw, ((800 - (box[2] - box[0])) / 2, y), text,
-                              font=font, fill=fill, align="center")
-        y += h + gap
-
+        img, text = _cover(art, track.title, artists)
     out = io.BytesIO()
-    img.convert("RGB").save(out, "JPEG", quality=95)
-    return out.getvalue()
+    img.resize((SIZE, SIZE), Image.LANCZOS).save(out, "JPEG", quality=95)
+    return out.getvalue(), tuple(v // Q for v in text)
 
 
-def render(track, picture, own=False):
-    """The now-playing card for a Spotify track, as JPEG bytes. The picture is its album art or their own photo."""
-    title, tags, feats = split_title(track.title, track.artists)
-    return create_now_playing_image(picture, title, track.artists[0] if track.artists else "Unknown Artist",
-                                    tags, feats, own)
+def _glass(photo, art, title, artists):
+    """Their photo, with a frosted panel near the bottom."""
+    img = photo.resize((SIZE * Q, SIZE * Q), Image.LANCZOS)
+    bold, regular = pick_font(FONT_BOLD, 33 * Q, title), pick_font(FONT_REGULAR, 26 * Q, artists)
+    width = 432 * Q
+    lines = _lines(drawable(title, bold), bold, width)
+    left, right, bottom = 110 * Q, 690 * Q, 682 * Q
+    top = bottom - (120 + 40 * (len(lines) - 1)) * Q
+    panel = img.filter(ImageFilter.GaussianBlur(28 * Q)).crop((left, top, right, bottom))
+    panel = Image.blend(panel, Image.new("RGB", panel.size, GLASS), .62)
+    _paste_rounded(img, panel, (left, top, right, bottom), 30 * Q)
+    ImageDraw.Draw(img, "RGBA").rounded_rectangle((left, top, right, bottom), 30 * Q, outline=(255, 255, 255, 60), width=Q)
+    middle, x = (top + bottom) // 2, left + 124 * Q
+    _paste_rounded(img, art, (left + 14 * Q, middle - 46 * Q, left + 106 * Q, middle + 46 * Q), 8 * Q)
+    draw, y = ImageDraw.Draw(img), top + 42 * Q
+    for line in lines:
+        draw.text((x, y), line, font=bold, fill=WHITE, anchor="lm")
+        y += 40 * Q
+    draw.text((x, y - 2 * Q), _shorten(drawable(artists, regular), regular, width), font=regular, fill=SOFT, anchor="lm")
+    return img, (x, top + 12 * Q, right - 20 * Q, bottom - 12 * Q)
 
 
-def fingerprint(image):
-    """A tiny copy of a picture, enough to recognise it after Telegram has resized and recompressed it."""
-    return Image.open(io.BytesIO(image)).convert("RGB").resize((32, 32), Image.BOX).tobytes()
+def _cover(art, title, artists):
+    """The whole cover on a colour taken from it."""
+    img = Image.new("RGB", (SIZE * Q, SIZE * Q), _colour(art))
+    bold, regular = pick_font(FONT_BOLD, 44 * Q, title), pick_font(FONT_REGULAR, 32 * Q, artists)
+    lines = _lines(drawable(title, bold), bold, 540 * Q)
+    _paste_rounded(img, art, (200 * Q, 90 * Q, 600 * Q, 490 * Q), 8 * Q)
+    draw, y = ImageDraw.Draw(img), 540 * Q
+    for line in lines:
+        draw.text((SIZE * Q // 2, y), line, font=bold, fill=WHITE, anchor="mm")
+        y += 52 * Q
+    draw.text((SIZE * Q // 2, y), _shorten(drawable(artists, regular), regular, 460 * Q), font=regular, fill=SOFT, anchor="mm")
+    return img, (120 * Q, 505 * Q, 680 * Q, y + 25 * Q)
 
 
-SAME = 6  # pictures closer than this count as the same one
+# Telling our card from someone's own photo, after Telegram has resized and recompressed it. The whole picture has
+# to match roughly, and the text area closely: white where our letters are AND dark right where they aren't. A photo
+# of theirs can match one of those by chance, however dark or bright it is, but not both.
+
+CLOSE = 40  # how far off, out of 255, the letters or the space around them may be. Real cards stay under 20.
 
 
-def _difference(a, b):
-    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+def fingerprint(image, text):
+    """What's needed to recognise a card later."""
+    img, out = _open(image), io.BytesIO()
+    img.crop(text).convert("L").save(out, "PNG")
+    return struct.pack("4H", *text) + img.resize((32, 32), Image.BOX).tobytes() + out.getvalue()
 
 
-def same_picture(image, print_):
-    other = fingerprint(image)
-    return len(other) == len(print_) and _difference(other, print_) < SAME
+def _off(seen, card, wanted):
+    differences = [abs(a - b) for a, b in zip(seen, card) if wanted(b)]
+    return sum(differences) / len(differences) if len(differences) >= 50 else 255
 
 
-def render_over(track, photo):
-    """The card over someone's own photo, or None if the two look too alike, as with a very dark photo.
-    The wide margin means a slightly different copy of their photo can't pass for the card either."""
-    image = render(track, photo, own=True)
-    return image if _difference(fingerprint(photo), fingerprint(image)) >= 3 * SAME else None
+def difference(image, print_):
+    """How far a picture is from a card: overall, and in its text area."""
+    text, rough, area = struct.unpack("4H", print_[:8]), print_[8:3080], Image.open(io.BytesIO(print_[3080:]))
+    img = _open(image)
+    overall = sum(abs(a - b) for a, b in zip(img.resize((32, 32), Image.BOX).tobytes(), rough)) / len(rough)
+    seen, card = img.resize((SIZE, SIZE), Image.LANCZOS).crop(text).convert("L").tobytes(), area.tobytes()
+    return overall, max(_off(seen, card, lambda v: v >= 200), _off(seen, card, lambda v: v <= 130))
+
+
+def is_card(image, print_):
+    if len(print_) <= 3080:  # from before cards had a text area
+        return False
+    overall, text = difference(image, print_)
+    return overall < 6 and text < CLOSE

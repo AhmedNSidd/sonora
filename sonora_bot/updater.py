@@ -148,9 +148,9 @@ class Updater:
         return photo
 
     async def _is_card(self, photo, user):
-        """Whether a photo looks like the card we made."""
+        """Whether a photo is the card we made."""
         return bool(photo and user["card_print"] and await asyncio.to_thread(
-            card.same_picture, await self.tg.download(photo[1]), user["card_print"]))
+            card.is_card, await self.tg.download(photo[1]), user["card_print"]))
 
     # Changing photos. Each returns 0 when done, or how many seconds to wait before trying again.
 
@@ -167,7 +167,7 @@ class Updater:
         await self.say(uid, text + ("" if leaving else " I've paused. Send /resume to show songs again."))
 
     async def _show(self, uid, track):
-        image = await asyncio.to_thread(card.render, track, await self.spotify.art(track.art_url))
+        art = await self.spotify.art(track.art_url)
         if wait := await self._take_down(uid):  # the last card first, so they don't pile up
             return wait
         if self.store.get(uid)["paused"]:
@@ -183,9 +183,13 @@ class Updater:
                                          "<b>Profile Photos</b>, and let everybody or this bot see it. If you don't, "
                                          "add one.")
             return self.cfg.poll
-        if self.store.get(uid)["style"] == "photo":
-            image = await self._over_own_photo(uid, track, base) or image
-        looks = await asyncio.to_thread(card.fingerprint, image)
+        try:
+            photo = await self.tg.download(base[1]) if self.store.get(uid)["style"] == "photo" else None
+            image, text = await asyncio.to_thread(card.render, track, art, photo)
+        except (TelegramError, OSError) as e:
+            log.warning("%s: couldn't make a card, trying again soon: %s", uid, e)
+            return self.cfg.fresh_after
+        looks = await asyncio.to_thread(card.fingerprint, image, text)
         user = self.store.get(uid)
         if user["paused"] or user["status"] != "approved" or not user["conn_id"]:
             return 0
@@ -205,17 +209,6 @@ class Updater:
         self.store.update(uid, card="up", card_photo=photo[0])
         log.info("%s: card up", uid)
         return self.cfg.update_cooldown
-
-    async def _over_own_photo(self, uid, track, base):
-        """The card drawn over their own photo, or None to use the album art."""
-        try:
-            image = await asyncio.to_thread(card.render_over, track, await self.tg.download(base[1]))
-        except (TelegramError, OSError) as e:
-            log.warning("%s: couldn't use their photo: %s", uid, e)
-            return None
-        if not image:
-            log.info("%s: their photo is too dark to use", uid)
-        return image
 
     async def _take_down(self, uid):
         """Remove our card, which brings their own photo back."""

@@ -31,7 +31,7 @@ PRIVACY = """
 <li>Telegram's reference for the connection you allowed, and for your current photo, so your own comes back.</li>
 <li>The card style you picked.</li>
 <li>Spotify's ID for the song on your card, and when you last played something. No listening history.</li></ul>
-<p>If you choose to show songs over your own photo, Sonora downloads it from Telegram for each card and doesn't keep
+<p>If you choose the My photo style, Sonora downloads it from Telegram for each card and doesn't keep
 a copy.</p>
 <p>If you ask to join the test, the Spotify email you send goes to the person running Sonora in a Telegram message,
 and to Spotify when they add you. Sonora doesn't save it.</p>
