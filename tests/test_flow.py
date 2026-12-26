@@ -594,7 +594,8 @@ def test_homepage(tmp_path, n, access):
             async with s.get(f.site + "/") as r:
                 body = await r.text()
                 assert r.status == 200 and "https://t.me/TestBot" in body and "{{" not in body
-            assert ("Invite-only" in body) == (access == "invite")
+            assert ("Invite-only" in body) == ("Ask to join" in body) == (access == "invite")
+            assert ("Message the bot" in body) == (access == "open") and body.count("<li>") == 3
             for path in set(re.findall(r'(?:src="|href="|url\()(/home/[^")]+)', body)) | {"/home/preview.png"}:
                 async with s.get(f.site + path) as r:
                     assert r.status == 200, path

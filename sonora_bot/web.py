@@ -80,7 +80,8 @@ class Web:
         return web.Response(text=ICON, content_type="image/svg+xml")
 
     async def home(self, request):
-        text = HOME if self.cfg.access == "invite" else re.sub("<!--invite-->.*?<!--/invite-->", "", HOME)
+        other = "open" if self.cfg.access == "invite" else "invite"
+        text = re.sub(f"<!--{other}-->.*?<!--/{other}-->", "", HOME)
         for key, value in (("BOT", self.bot.username), ("URL", self.cfg.public_url)):
             text = text.replace("{{" + key + "}}", html.escape(value))
         return web.Response(text=text, content_type="text/html", headers={
