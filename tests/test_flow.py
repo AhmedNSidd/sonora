@@ -586,6 +586,23 @@ def test_places_run_out(tmp_path):
     go(t())
 
 
+@pytest.mark.parametrize("n,access", enumerate(["invite", "open"]))
+def test_homepage(tmp_path, n, access):
+    async def t():
+        async with world(tmp_path, 18280 + 10 * n, access=access) as f, aiohttp.ClientSession() as s:
+            await f.until(lambda: any(m == "getUpdates" for m, _ in f.calls), "bot started")
+            async with s.get(f.site + "/") as r:
+                body = await r.text()
+                assert r.status == 200 and "https://t.me/TestBot" in body and "{{" not in body
+            assert ("Invite-only" in body) == (access == "invite")
+            for path in set(re.findall(r'(?:src="|href="|url\()(/home/[^")]+)', body)) | {"/home/preview.png"}:
+                async with s.get(f.site + path) as r:
+                    assert r.status == 200, path
+            async with s.get(f.site + "/home/..%2fsonora.svg") as r:
+                assert r.status == 404
+    go(t())
+
+
 def test_open_mode_skips_the_list(tmp_path):
     async def t():
         async with world(tmp_path, 18190, access="open") as f:

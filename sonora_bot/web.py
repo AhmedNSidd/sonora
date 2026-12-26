@@ -1,7 +1,8 @@
-"""The small website: connecting Spotify, and the privacy page."""
+"""The small website: the homepage, connecting Spotify, and the privacy page."""
 import html
 import logging
 import os
+import re
 import secrets
 import time
 
@@ -11,7 +12,10 @@ from .spotify import NotOnList, SpotifyError
 
 log = logging.getLogger("sonora")
 COOKIE = "sonora_login"
-ICON = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "sonora.svg")).read()
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.join(os.path.dirname(HERE), "assets")
+ICON = open(os.path.join(ASSETS, "sonora.svg")).read()
+HOME = open(os.path.join(HERE, "home.html")).read()
 STYLE = """body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
 font-family:-apple-system,system-ui,sans-serif;background:#f4f3ef;color:#1f1e1c;line-height:1.5}
 main{text-align:center;padding:40px 24px;max-width:360px}main.wide{text-align:left;max-width:600px}
@@ -61,15 +65,29 @@ class Web:
 
     def app(self):
         app = web.Application()
-        app.add_routes([web.get("/", self.home), web.get("/privacy", self.privacy), web.get("/health", self.health),
+        app.on_response_prepare.append(self._cache_files)
+        app.add_routes([web.get("/home/icon.svg", self.icon), web.static("/home", os.path.join(ASSETS, "home")),
+                        web.get("/", self.home), web.get("/privacy", self.privacy), web.get("/health", self.health),
                         web.get("/connect/{state}", self.connect), web.get("/spotify/callback", self.callback)])
         return app
 
+    async def _cache_files(self, request, response):
+        if request.path.startswith("/home/"):
+            response.headers["Cache-Control"] = "public, max-age=3600"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+
+    async def icon(self, request):
+        return web.Response(text=ICON, content_type="image/svg+xml")
+
     async def home(self, request):
-        return page("Sonora", '<p class="t">Your music within earshot</p>'
-                              "<p>Shows what you're playing on Spotify as your Telegram photo.</p>"
-                              f'<p><a class="b" href="https://t.me/{html.escape(self.bot.username)}">Open in Telegram</a></p>'
-                              '<p><a href="/privacy">Privacy</a></p>')
+        text = HOME if self.cfg.access == "invite" else re.sub("<!--invite-->.*?<!--/invite-->", "", HOME)
+        for key, value in (("BOT", self.bot.username), ("URL", self.cfg.public_url)):
+            text = text.replace("{{" + key + "}}", html.escape(value))
+        return web.Response(text=text, content_type="text/html", headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; "
+                                       "frame-ancestors 'none'",
+            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+            "X-Robots-Tag": "noindex"})
 
     async def privacy(self, request):
         return page("Privacy", PRIVACY, wide=True)
