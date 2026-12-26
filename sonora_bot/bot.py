@@ -121,8 +121,11 @@ class Bot:
                 uid, "<b>Step 2 of 2: let me change your photo</b>\n\n"
                      "1. In Telegram, open <b>Settings</b> and find <b>Chat Automation</b> (it may be under "
                      f"Telegram Business).\n2. Add <code>@{self.username}</code>.\n"
-                     "3. Turn on the permission to edit your <b>profile photo</b>, and leave the rest off. "
-                     "If it asks about chats, exclude them all.\n\nI'll message you when it works.")
+                     "3. Choose <b>All Private Chats Except...</b>, then open <b>Excluded Chats</b> and tick every "
+                     "chat category.\n"
+                     "4. Open <b>Manage Profile</b> and turn on the permission to edit your <b>profile photo</b>. "
+                     "Leave the other permissions as they are.\n"
+                     "5. Save with the tick at the top.\n\nI'll message you when it works.")
         if row["paused"]:
             return await self.tg.send(uid, "Sonora is paused. Send /resume to show songs again.")
         await self.tg.send(uid, "You're all set. Play something on Spotify and your photo changes within about "
