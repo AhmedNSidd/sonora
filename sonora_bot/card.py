@@ -1,6 +1,7 @@
 """The now-playing card."""
 import functools
 import io
+import math
 import os
 import re
 import textwrap
@@ -115,15 +116,22 @@ def details_line(tags, feats, names):
     return " · ".join(parts)
 
 
-def create_now_playing_image(album_art, song_name, artist_name, tags=(), feats=()):
-    """Create a blurred album art image with song name, artist and a quiet details line overlaid."""
-    img = Image.open(io.BytesIO(album_art)).convert("RGBA")
+def create_now_playing_image(picture, song_name, artist_name, tags=(), feats=(), own=False):
+    """Song name, artist and a quiet details line over the album art, or over someone's own photo."""
+    img = Image.open(io.BytesIO(picture)).convert("RGBA")
     # Resize to a square suitable for Telegram profile pics
     img = img.resize((800, 800), Image.LANCZOS)
-    # Apply blur — enough to soften but keep colors recognizable
-    img = img.filter(ImageFilter.GaussianBlur(radius=8))
-    # Dark overlay for consistent text readability
-    overlay = Image.new("RGBA", img.size, (0, 0, 0, 115))
+    if own:
+        # Keep them recognisable: sharp, with the text and most of the shade below their eyes
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 255))
+        shade = Image.new("L", (1, 800))
+        shade.putdata([round(60 + 125 / (1 + math.exp((430 - y) / 45))) for y in range(800)])
+        overlay.putalpha(shade.resize(img.size))
+    else:
+        # Apply blur — enough to soften but keep colors recognizable
+        img = img.filter(ImageFilter.GaussianBlur(radius=8))
+        # Dark overlay for consistent text readability
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 115))
     img = Image.alpha_composite(img, overlay).convert("RGBA")
 
     draw = ImageDraw.Draw(img)
@@ -157,6 +165,8 @@ def create_now_playing_image(album_art, song_name, artist_name, tags=(), feats=(
 
     # Center the text block vertically (slightly below center for circular crop)
     y = (800 - total_h) // 2 + 40
+    if own:
+        y = min(520, 710 - total_h)  # lower, but still inside the circle
     for (text, font, fill, gap), box, h in zip(rows, boxes, heights):
         draw_text_with_shadow(draw, ((800 - (box[2] - box[0])) / 2, y), text,
                               font=font, fill=fill, align="center")
@@ -167,11 +177,11 @@ def create_now_playing_image(album_art, song_name, artist_name, tags=(), feats=(
     return out.getvalue()
 
 
-def render(track, album_art):
-    """The now-playing card for a Spotify track, as JPEG bytes."""
+def render(track, picture, own=False):
+    """The now-playing card for a Spotify track, as JPEG bytes. The picture is its album art or their own photo."""
     title, tags, feats = split_title(track.title, track.artists)
-    return create_now_playing_image(album_art, title, track.artists[0] if track.artists else "Unknown Artist",
-                                    tags, feats)
+    return create_now_playing_image(picture, title, track.artists[0] if track.artists else "Unknown Artist",
+                                    tags, feats, own)
 
 
 def fingerprint(image):
@@ -179,6 +189,20 @@ def fingerprint(image):
     return Image.open(io.BytesIO(image)).convert("RGB").resize((32, 32), Image.BOX).tobytes()
 
 
+SAME = 6  # pictures closer than this count as the same one
+
+
+def _difference(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
 def same_picture(image, print_):
     other = fingerprint(image)
-    return len(other) == len(print_) and sum(abs(a - b) for a, b in zip(other, print_)) / len(other) < 6
+    return len(other) == len(print_) and _difference(other, print_) < SAME
+
+
+def render_over(track, photo):
+    """The card over someone's own photo, or None if the two look too alike, as with a very dark photo.
+    The wide margin means a slightly different copy of their photo can't pass for the card either."""
+    image = render(track, photo, own=True)
+    return image if _difference(fingerprint(photo), fingerprint(image)) >= 3 * SAME else None

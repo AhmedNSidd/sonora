@@ -9,7 +9,7 @@ You run your own copy, with your own Telegram bot and Spotify app, for yourself 
 
 <p align="center"><img src="docs/example.jpg" width="320" alt="Example now-playing card"></p>
 
-To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under Telegram's **Chat Automation** settings.
+To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under Telegram's **Chat Automation** settings. Songs go over the album art, or over your own photo if you pick that with `/style`.
 
 ## How it treats your photos
 

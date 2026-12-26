@@ -41,8 +41,9 @@ class Fakes:
         self.changed = {}               # uid -> when they last changed their photos themselves
         self.keep = CACHE
         self.asked = {}                 # uid -> when the bot last asked for their photo
-        self.hidden = set()
+        self.hidden, self.broken = set(), set()
         self.images = {}
+        self.own = (20, 90, 160)        # what everyone's own photos look like
         self.wrong, self.unlucky, self.removed = [], [], 0
         self.faults = []                # how the next photo changes go wrong
         self.rights = True
@@ -153,8 +154,10 @@ class Fakes:
 
     async def file(self, request):
         name = request.match_info["name"].removesuffix(".jpg")
+        if name in self.broken:
+            return web.Response(status=500)
         image = io.BytesIO()  # Telegram shrinks and recompresses
-        Image.open(io.BytesIO(self.images.get(name) or jpeg((20, 90, 160)))).resize((640, 640)).save(image, "JPEG", quality=80)
+        Image.open(io.BytesIO(self.images.get(name) or jpeg(self.own))).resize((640, 640)).save(image, "JPEG", quality=80)
         return web.Response(body=image.getvalue(), content_type="image/jpeg")
 
     async def token(self, request):
@@ -356,7 +359,7 @@ def test_photo_changed_while_telegram_still_reports_the_card(tmp_path):
     go(t())
 
 
-@pytest.mark.parametrize("n,fault", enumerate(["reply lost", "connection lost"]))
+@pytest.mark.parametrize("n,fault", list(enumerate(["reply lost", "connection lost"])))
 def test_removal_worked_but_the_reply_was_lost(tmp_path, n, fault):
     async def t():
         async with world(tmp_path, 18210 + 10 * n) as f:
@@ -420,6 +423,89 @@ def test_own_photo_set_just_after_the_card_is_not_taken_for_it(tmp_path):
     go(t())
 
 
+async def pick_my_photo(f):
+    f.text(OWNER, "/style")
+    await f.says(OWNER, "What should the song go over")
+    f.tap(OWNER, "style:photo")
+    await f.says(OWNER, "go over your photo")
+
+
+def corner(image):
+    r, _, b = Image.open(io.BytesIO(image)).convert("RGB").getpixel((20, 20))
+    return "own photo" if b > r else "album art"
+
+
+def test_songs_over_your_own_photo(tmp_path):
+    async def t():
+        async with world(tmp_path, 18300) as f:
+            await card_up(f)
+            assert corner(f.images["card-1"]) == "album art"
+            await pick_my_photo(f)
+            for n, song in ((2, "Two"), (3, "Three")):
+                f.song = (song, True)
+                await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
+                # Drawn over their real photo, never over the last card
+                expected = card.render(Track(song, song, ["Someone"], None), jpeg(f.own), own=True)
+                assert card.same_picture(f.images[f"card-{n}"], card.fingerprint(expected))
+            f.tap(OWNER, "style:art")
+            await f.says(OWNER, "go over the album art, starting")
+            f.song = ("Four", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "album art again")
+            assert corner(f.images["card-4"]) == "album art"
+            f.song = None
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
+    go(t())
+
+
+@pytest.mark.parametrize("n,own", list(enumerate([(20, 90, 160), (245, 245, 245), (40, 40, 40), (4, 4, 4)])))
+def test_copy_of_your_own_photo_is_not_taken_for_the_card(tmp_path, n, own):
+    """The new photo looks just like the old one, so only the darkening and the text tell it from the card."""
+    async def t():
+        async with world(tmp_path, 18310 + 10 * n) as f:
+            f.own = own
+            await set_up_owner(f)
+            await pick_my_photo(f)
+            f.faults, f.song = ["reply lost"], ("One", True)
+            await f.until(lambda: f.cards == 1, "card")
+            f.set_photos(OWNER, ["brand-new", "card-1", "owner-own"])
+            await f.says(OWNER, "couldn't tell whether")
+            assert f.removed == 0
+    go(t())
+
+
+def test_own_photo_card_needs_a_clear_difference():
+    song = Track("x", "I", ["U"], None)
+    assert card.render_over(song, jpeg((0, 0, 0))) is None and card.render_over(song, jpeg((25, 25, 25))) is None
+    for own in range(0, 256, 5):
+        if image := card.render_over(song, jpeg((own,) * 3)):
+            for change in (-10, 10):  # a copy that's a bit lighter or darker
+                other = jpeg((max(0, min(255, own + change)),) * 3)
+                assert not card.same_picture(other, card.fingerprint(image)), own
+
+
+def test_own_photo_that_wont_download(tmp_path):
+    async def t():
+        async with world(tmp_path, 18350) as f:
+            await set_up_owner(f)
+            await pick_my_photo(f)
+            f.broken = {"owner-own"}
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card anyway")
+            assert corner(f.images["card-1"]) == "album art"
+    go(t())
+
+
+def test_older_database_gets_the_album_art_style(tmp_path):
+    path, key = str(tmp_path / "x.db"), Fernet.generate_key()
+    store = Store(path, key)
+    store.ensure(ANN, "Ann")
+    store.db.execute("ALTER TABLE users DROP COLUMN style")
+    store.close()
+    store = Store(path, key)
+    assert store.get(ANN)["style"] == "art"
+    store.close()
+
+
 def test_the_gap_is_noticed(tmp_path):
     """The one case Telegram gives no way to prevent: say so, and stop."""
     async def t():
@@ -452,13 +538,16 @@ def test_chaos(tmp_path, seed):
         r, port = random.Random(seed), 19000 + 10 * (seed % 400)
         f, own = Fakes(), 0
         f.keep = r.choice([CACHE, .4])
+        f.own = r.choice([(20, 90, 160), (245, 245, 245), (40, 40, 40), (4, 4, 4)])
         async with world(tmp_path, port, f):
             await set_up_owner(f)
+            if seed % 2:
+                await pick_my_photo(f)
         for _ in range(4):
             async with world(tmp_path, port, f):  # leaving this block kills the bot wherever it is
                 for _ in range(r.randint(3, 14)):
                     act = r.choice(["song"] * 4 + ["stop", "add", "delete", "hide", "show", "show", "pause", "resume",
-                                                   "resume", "resume", "fault", "fault"])
+                                                   "resume", "resume", "fault", "fault", "style"])
                     if act == "song":
                         f.song = (f"Song {r.randint(1, 9)}", True)
                     elif act == "stop":
@@ -474,6 +563,8 @@ def test_chaos(tmp_path, seed):
                         f.hidden.discard(OWNER)
                     elif act in ("pause", "resume"):
                         f.text(OWNER, "/" + act)
+                    elif act == "style":
+                        f.tap(OWNER, r.choice(["style:art", "style:photo"]))
                     elif act == "fault":
                         f.faults.append(r.choice(["reply lost", "connection lost", "never happened", "too many"]))
                     await asyncio.sleep(r.choice([0, .01, .04, .1, .2, .5]))
@@ -586,7 +677,7 @@ def test_places_run_out(tmp_path):
     go(t())
 
 
-@pytest.mark.parametrize("n,access", enumerate(["invite", "open"]))
+@pytest.mark.parametrize("n,access", list(enumerate(["invite", "open"])))
 def test_homepage(tmp_path, n, access):
     async def t():
         async with world(tmp_path, 18280 + 10 * n, access=access) as f, aiohttp.ClientSession() as s:

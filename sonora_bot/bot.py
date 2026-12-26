@@ -9,8 +9,10 @@ from .telegram import TelegramError
 log = logging.getLogger("sonora")
 EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
 HELP = ("/start: see where you are and what's next\n/pause: put your own photo back for now\n"
-        "/resume: start showing songs again\n/reconnect: connect Spotify again\n"
+        "/resume: start showing songs again\n/style: show songs over the album art or your photo\n/reconnect: connect Spotify again\n"
         "/disconnect: leave Sonora and delete your data\n/privacy: what Sonora stores")
+
+STYLES = {"art": "Album art", "photo": "My photo"}
 
 
 def button(text, data=None, url=None):
@@ -28,7 +30,8 @@ class Bot:
         await self.tg.call("setMyCommands", commands=[
             {"command": c, "description": d} for c, d in
             [("start", "Set up, or see your status"), ("pause", "Put your own photo back"),
-             ("resume", "Show songs again"), ("reconnect", "Connect Spotify again"),
+             ("resume", "Show songs again"), ("style", "Album art or your photo"),
+             ("reconnect", "Connect Spotify again"),
              ("disconnect", "Leave and delete your data"), ("privacy", "What Sonora stores")]])
         log.info("running as @%s", self.username)
         offset = 0
@@ -82,6 +85,12 @@ class Bot:
             self.store.update(uid, paused=0)
             self.updater.wake(uid)
             await self.status(uid)
+        elif command == "/style" and row["status"] == "approved":
+            await self.tg.send(uid, "What should the song go over?\n\n<b>Album art</b>: the song's cover, blurred.\n"
+                                    "<b>My photo</b>: your own profile photo, darkened a little. If it's very dark "
+                                    "already, I use the album art.",
+                               [button(("✓ " if row["style"] == style else "") + name, f"style:{style}")
+                                for style, name in STYLES.items()])
         elif command == "/reconnect" and row["status"] == "approved":
             await self.tg.send(uid, "Tap to connect Spotify again.", [self._connect_button(uid)])
         elif command == "/disconnect":
@@ -156,6 +165,10 @@ class Bot:
             self.store.update(uid, status="awaiting_email")
             await self.tg.send(uid, "What's the email on your Spotify account? Spotify makes the person running "
                                     "Sonora add each tester by email, so I'll pass it on to them.")
+        elif data.startswith("style:") and data[6:] in STYLES and row["status"] == "approved":
+            self.store.update(uid, style=data[6:])
+            await self.tg.send(uid, "Done. Songs go over " + ("your photo" if data == "style:photo" else "the album art")
+                               + ", starting with the next one.")
         elif data == "leave":
             await self.leave(uid)
         elif data == "stay":

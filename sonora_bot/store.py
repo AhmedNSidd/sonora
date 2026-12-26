@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     needs_login INTEGER NOT NULL DEFAULT 0,
     warned_day TEXT,
     track_id TEXT,                           -- song on the card right now
+    style TEXT NOT NULL DEFAULT 'art',       -- what cards are drawn over: art or photo (their own)
     card TEXT NOT NULL DEFAULT 'none',       -- none, setting, up, removing (see updater.py)
     card_photo TEXT,                         -- Telegram's id for the card
     base_photo TEXT,                         -- the photo that was there before it
@@ -50,8 +51,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")  # deleted people really are gone from the file
         self.db.executescript(SCHEMA)
-        if "card_print" not in [c["name"] for c in self.db.execute("PRAGMA table_info(users)")]:
-            self.db.execute("ALTER TABLE users ADD COLUMN card_print BLOB")
+        have = [c["name"] for c in self.db.execute("PRAGMA table_info(users)")]
+        for name, kind in (("card_print", "BLOB"), ("style", "TEXT NOT NULL DEFAULT 'art'")):
+            if name not in have:
+                self.db.execute(f"ALTER TABLE users ADD COLUMN {name} {kind}")
 
     def close(self):
         self.db.close()
