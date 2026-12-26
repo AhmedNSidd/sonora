@@ -7,7 +7,7 @@ Sonora is a self-hosted Telegram bot that shows what you're playing on Spotify a
 
 You run your own copy, with your own Telegram bot and Spotify app, for yourself and up to five friends. [Set it up](#run-your-own).
 
-<p align="center"><img src="docs/example.jpg" width="320" alt="Example now-playing card"></p>
+<p align="center"><img src="docs/example-photo.jpg" width="280" alt="The song on a small glass panel over someone's own photo"> <img src="docs/example.jpg" width="280" alt="The album cover with the song and artist"></p>
 
 To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under Telegram's **Chat Automation** settings. `/style` switches between the album art and your own photo with the song on a small panel.
 
@@ -63,5 +63,7 @@ Sonora talks only to Telegram and Spotify. It stores each person's Telegram ID a
 Sonora started from [tgbiofy](https://github.com/elpideus/tgbiofy) by elpideus, and has since been rewritten. Like tgbiofy, it is free software under the [GNU General Public License v3](LICENSE).
 
 The Montserrat font is by the Montserrat Project Authors, under the [SIL Open Font License](fonts/OFL.txt).
+
+The Spotify logo belongs to Spotify and isn't covered by this project's license.
 
 Sonora is not made by or affiliated with Spotify or Telegram.

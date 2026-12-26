@@ -8,7 +8,9 @@ import struct
 from fontTools.ttLib import TTCollection, TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-FONTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FONTS = os.path.join(ROOT, "fonts")
+LOGO = os.path.join(ROOT, "assets", "Spotify_Full_Logo_RGB_White.png")
 FONT_BOLD = os.path.join(FONTS, "Montserrat-Bold.ttf")
 FONT_REGULAR = os.path.join(FONTS, "Montserrat-Regular.ttf")
 # Montserrat has no Japanese, Korean, Arabic and so on. For those songs, use the first of
@@ -72,6 +74,14 @@ def _paste_rounded(img, picture, box, radius):
     img.paste(picture.resize(mask.size, Image.LANCZOS), (x, y), mask)
 
 
+@functools.lru_cache(maxsize=None)
+def _logo(width):
+    """Spotify's logo, unchanged apart from its size. Its rules: at least 70 wide, and clear space around it."""
+    logo = Image.open(LOGO).convert("RGBA")
+    logo = logo.crop(logo.getchannel("A").getbbox())
+    return logo.resize((width, round(logo.height * width / logo.width)), Image.LANCZOS)
+
+
 def _colour(art):
     """A dark colour from the cover, for white text to sit on."""
     colour = art.resize((1, 1), Image.BOX).getpixel((0, 0))
@@ -83,8 +93,8 @@ def _open(picture):
 
 
 def render(track, art, photo=None):
-    """The card for a Spotify track, and where its text is. Over someone's own photo, or else a plain colour.
-    The cover and the titles stay as Spotify gives them, as its design rules ask."""
+    """The card for a Spotify track, over someone's own photo or else a plain colour. Also where its text is, without
+    the logo, which is the same on every card. The cover and titles stay as Spotify gives them, as its rules ask."""
     art, artists = _open(art), ", ".join(track.artists) or "Unknown Artist"
     if photo:
         img, text = _glass(_open(photo), art, track.title, artists)
@@ -113,8 +123,11 @@ def _glass(photo, art, title, artists):
     for line in lines:
         draw.text((x, y), line, font=bold, fill=WHITE, anchor="lm")
         y += 40 * Q
-    draw.text((x, y - 2 * Q), _shorten(drawable(artists, regular), regular, width), font=regular, fill=SOFT, anchor="lm")
-    return img, (x, top + 12 * Q, right - 20 * Q, bottom - 12 * Q)
+    logo = _logo(100 * Q)
+    draw.text((x, y - 2 * Q), _shorten(drawable(artists, regular), regular, width - logo.width - 18 * Q), font=regular,
+              fill=SOFT, anchor="lm")
+    img.paste(logo, (x + width - logo.width, y - 2 * Q - logo.height // 2), logo)
+    return img, (x, top + 12 * Q, x + width - logo.width - 6 * Q, bottom - 12 * Q)
 
 
 def _cover(art, title, artists):
@@ -128,6 +141,8 @@ def _cover(art, title, artists):
         draw.text((SIZE * Q // 2, y), line, font=bold, fill=WHITE, anchor="mm")
         y += 52 * Q
     draw.text((SIZE * Q // 2, y), _shorten(drawable(artists, regular), regular, 460 * Q), font=regular, fill=SOFT, anchor="mm")
+    logo = _logo(120 * Q)
+    img.paste(logo, ((SIZE * Q - logo.width) // 2, y + 36 * Q), logo)
     return img, (120 * Q, 505 * Q, 680 * Q, y + 25 * Q)
 
 
