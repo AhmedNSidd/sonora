@@ -3,11 +3,13 @@
 <h1 align="center">Sonora</h1>
 <p align="center">Your music within earshot.</p>
 
-Sonora is a Telegram bot that shows what you're playing on Spotify as your profile photo. While music plays, your photo becomes a card with the song, the artist and the album art. When you stop, your own photo comes back.
+Sonora is a self-hosted Telegram bot that shows what you're playing on Spotify as your profile photo. While music plays, your photo becomes a card with the song, the artist and the album art. When you stop, your own photo comes back.
+
+You run your own copy, with your own Telegram bot and Spotify app, for yourself and up to five friends. [Set it up](#run-your-own).
 
 <p align="center"><img src="docs/example.jpg" width="320" alt="Example now-playing card"></p>
 
-People message the bot, connect Spotify in the browser, and let the bot change their profile photo under Telegram's **Chat Automation** settings.
+To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under Telegram's **Chat Automation** settings.
 
 ## How it treats your photos
 
@@ -19,7 +21,7 @@ Telegram lets a bot remove only "the current photo", so Sonora checks first:
 
 One gap remains: if you change your photo in the instant between that look and the removal, the new photo can be removed. The rules are written out at the top of [updater.py](sonora_bot/updater.py).
 
-## Who can use a copy
+## Who can use your copy
 
 Spotify's Personal tier allows the app's owner plus five people, each added by email under **User Management** in the Spotify dashboard. The bot asks for that email and sends it to the owner, who adds it and taps a button. If Spotify grants the app Business access, set `ACCESS=open` and that step disappears.
 
