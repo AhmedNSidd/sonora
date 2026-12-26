@@ -1,0 +1,609 @@
+"""Runs the real bot, updater and website against stand-in Telegram and Spotify servers."""
+import asyncio
+import contextlib
+import io
+import json
+import os
+import random
+import re
+import time
+import urllib.parse
+
+import aiohttp
+import pytest
+from aiohttp import web
+from cryptography.fernet import Fernet
+from PIL import Image
+
+from sonora_bot import card
+from sonora_bot.__main__ import run
+from sonora_bot.config import Config
+from sonora_bot.spotify import Track
+from sonora_bot.store import Store
+
+OWNER, ANN = 1, 2
+CACHE = .06  # how long the stand-in Telegram repeats an answer; 60 seconds for the real one
+
+
+def jpeg(color=(180, 60, 40)):
+    out = io.BytesIO()
+    Image.new("RGB", (640, 640), color).save(out, "JPEG")
+    return out.getvalue()
+
+
+class Fakes:
+    def __init__(self):
+        self.updates, self.sent, self.edits, self.calls = [], [], [], []
+        self.photos = {OWNER: ["owner-own"], ANN: ["ann-own"]}  # newest first
+        self.cards = 0
+        self.lag, self.stale = 0, {}
+        self.cache = {}                 # uid -> (photo, when asked): what Telegram repeats for a while
+        self.changed = {}               # uid -> when they last changed their photos themselves
+        self.keep = CACHE
+        self.asked = {}                 # uid -> when the bot last asked for their photo
+        self.hidden = set()
+        self.images = {}
+        self.wrong, self.unlucky, self.removed = [], [], 0
+        self.faults = []                # how the next photo changes go wrong
+        self.rights = True
+        self.song = None
+        self.playing_status = 200
+        self.refresh_ok = True
+        self.valid = {"access-0"}
+        self.refreshes = 0
+
+    def set_photos(self, uid, photos):
+        """Someone changes their own photos in their Telegram app. The bot isn't told."""
+        self.photos[uid], self.changed[uid] = photos, time.monotonic()
+
+    def report(self, uid, fresh=False):
+        """What Telegram says the current photo is: a real look at most every `keep` seconds, like the real one."""
+        now = time.monotonic()
+        photo, asked = self.cache.get(uid, (None, -1))
+        if fresh or now - asked > self.keep:
+            photo = None if uid in self.hidden or not self.photos[uid] else self.photos[uid][0]
+            self.cache[uid] = (photo, now if not fresh else asked)
+        return photo
+
+    def change(self, method, uid, image):
+        if method.startswith("set"):
+            self.cards += 1
+            self.images[f"card-{self.cards}"] = image
+            self.photos[uid].insert(0, f"card-{self.cards}")
+        elif self.photos[uid]:
+            gone = self.photos[uid].pop(0)
+            self.removed += 1
+            if not gone.startswith("card"):
+                # Changed after the bot last asked is the one gap Telegram leaves us. Before that is our fault,
+                # even if Telegram's answer was out of date.
+                late = self.changed.get(uid, 0) >= self.asked[uid]
+                (self.unlucky if late else self.wrong).append((gone, list(self.photos[uid])))
+
+    def push(self, **update):
+        self.updates.append({"update_id": len(self.updates) + 1, **update})
+
+    def text(self, uid, text):
+        self.push(message={"message_id": 1, "chat": {"id": uid, "type": "private"}, "text": text,
+                           "from": {"id": uid, "first_name": "Ann" if uid == ANN else "Boss <b>"}})
+
+    def tap(self, uid, data):
+        self.push(callback_query={"id": "q", "from": {"id": uid, "first_name": "Ann" if uid == ANN else "Boss <b>"},
+                                  "data": data, "message": {"message_id": 7}})
+
+    def connect(self, uid, enabled=True, photo=True):
+        self.push(business_connection={"id": f"conn-{uid}", "user": {"id": uid, "first_name": "Ann"},
+                                       "user_chat_id": uid, "date": 0, "is_enabled": enabled,
+                                       "rights": {"can_edit_profile_photo": True} if photo else {}})
+
+    async def telegram(self, request):
+        method = request.match_info["method"]
+        form = dict(await request.post()) if request.can_read_body else {}
+        self.calls.append((method, form))
+        uid = int(form.get("business_connection_id", "conn-0").split("-")[1])
+
+        def fail(code, text):
+            return web.json_response({"ok": False, "error_code": code, "description": text})
+        result = True
+        if method == "getMe":
+            result = {"username": "TestBot"}
+        elif method == "getUpdates":
+            offset = int(form["offset"])
+            for _ in range(20):
+                if result := [u for u in self.updates if u["update_id"] >= offset]:
+                    break
+                await asyncio.sleep(.01)
+        elif method == "sendMessage":
+            self.sent.append((int(form["chat_id"]), form["text"], json.loads(form.get("reply_markup", "null"))))
+        elif method == "editMessageText":
+            self.edits.append(form["text"])
+        elif method == "getChat":
+            who = int(form["chat_id"])
+            current = self.report(who)
+            self.asked[who] = time.monotonic()
+            old, looks = self.stale.get(who, (None, 0))
+            if looks:  # Telegram can go on reporting the old photo for a moment
+                self.stale[who], current = (old, looks - 1), old
+            result = {"id": who, "photo": {"big_file_unique_id": current, "big_file_id": current}} if current else {"id": who}
+        elif method == "getFile":
+            result = {"file_path": form["file_id"] + ".jpg"}
+        elif method in ("setBusinessAccountProfilePhoto", "removeBusinessAccountProfilePhoto"):
+            if not self.rights:
+                return fail(403, "Forbidden: not enough rights")
+            self.stale[uid] = (self.photos[uid][0] if self.photos[uid] else None, self.lag)
+            image = None
+            if method.startswith("set"):
+                assert json.loads(form["photo"]) == {"type": "static", "photo": "attach://card"}
+                image = form["card"].file.read()
+                assert Image.open(io.BytesIO(image)).size == (800, 800)
+            fault = self.faults.pop(0) if self.faults else None
+            if fault == "too many":
+                return web.json_response({"ok": False, "error_code": 429, "description": "Too Many Requests",
+                                          "parameters": {"retry_after": .05}})
+            if fault == "never happened":
+                return fail(500, "Internal Server Error")
+            self.change(method, uid, image)
+            self.report(uid, fresh=True)  # Telegram's reply brings its own copy up to date
+            if fault == "reply lost":
+                return fail(500, "Internal Server Error")
+            if fault == "connection lost":
+                request.transport.close()
+        elif method == "getBusinessConnection":
+            result = {"id": f"conn-{uid}", "user": {"id": uid}, "is_enabled": self.rights, "rights": {}}
+        return web.json_response({"ok": True, "result": result})
+
+    async def file(self, request):
+        name = request.match_info["name"].removesuffix(".jpg")
+        image = io.BytesIO()  # Telegram shrinks and recompresses
+        Image.open(io.BytesIO(self.images.get(name) or jpeg((20, 90, 160)))).resize((640, 640)).save(image, "JPEG", quality=80)
+        return web.Response(body=image.getvalue(), content_type="image/jpeg")
+
+    async def token(self, request):
+        form = await request.post()
+        if form["grant_type"] == "refresh_token":
+            if not self.refresh_ok:
+                return web.json_response({"error": "invalid_grant"}, status=400)
+            self.refreshes += 1
+        access = f"access-{self.refreshes}"
+        self.valid = {access}
+        return web.json_response({"access_token": access, "refresh_token": f"refresh-{self.refreshes}",
+                                  "expires_in": 3600})
+
+    async def playing(self, request):
+        if request.headers["Authorization"].split()[1] not in self.valid:
+            return web.json_response({}, status=401)
+        if self.playing_status != 200:
+            return web.json_response({}, status=self.playing_status, headers={"Retry-After": "1"})
+        if self.song is None:
+            return web.Response(status=204)
+        name, is_playing = self.song
+        return web.json_response({"is_playing": is_playing, "item": {
+            "type": "track", "id": name, "name": name, "artists": [{"name": "Someone"}],
+            "album": {"images": [{"url": f"{self.base}/art.jpg", "width": 640}]}}})
+
+    async def art(self, request):
+        return web.Response(body=jpeg(), content_type="image/jpeg")
+
+    # Test helpers
+    def texts(self, uid):
+        return [t for who, t, _ in self.sent if who == uid]
+
+    async def until(self, check, what, timeout=5):
+        end = time.time() + timeout
+        while time.time() < end:
+            if check():
+                return
+            await asyncio.sleep(.01)
+        raise AssertionError(f"never happened: {what}\nsent: {self.sent[-4:]}\nphotos: {self.photos}")
+
+    async def says(self, uid, text):
+        await self.until(lambda: any(text in t for t in self.texts(uid)), f"{uid} told {text!r}")
+
+    def link(self, uid):
+        for who, _, markup in reversed(self.sent):
+            for row in (markup or {}).get("inline_keyboard", []) if who == uid else []:
+                if "url" in row[0]:
+                    return row[0]["url"].replace("https://sonora.test", self.site)
+
+
+@contextlib.asynccontextmanager
+async def world(tmp_path, port, fakes=None, **settings):
+    f = fakes or Fakes()
+    app = web.Application()
+    app.add_routes([web.get("/file/bot{token}/{name}", f.file), web.post("/bot{token}/{method}", f.telegram), web.post("/api/token", f.token),
+                    web.get("/v1/me/player/currently-playing", f.playing), web.get("/art.jpg", f.art)])
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    f.base, f.site = f"http://127.0.0.1:{port}", f"http://127.0.0.1:{port + 1}"
+    keyfile = tmp_path / "key"
+    if not keyfile.exists():
+        keyfile.write_bytes(Fernet.generate_key())
+    cfg = Config("tok", OWNER, "id", "sec", keyfile.read_text(), "https://sonora.test",
+                 db_path=str(tmp_path / "t.db"), port=port + 1, telegram_api=f.base, spotify_api=f.base,
+                 spotify_accounts=f.base, **{"poll": .03, "poll_idle": .03, "restore_after": .2,
+                                             "update_cooldown": .05, "settle": .01, "fresh_after": f.keep + .02, **settings})
+    task = asyncio.create_task(run(cfg))
+    try:
+        yield f
+        assert not task.done(), task.exception()
+        assert not f.wrong, f"deleted someone's own photo: {f.wrong}"
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await runner.cleanup()
+
+
+async def spotify_login(f, uid, cookie=True):
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as s:
+        async with s.get(f.link(uid)) as r:
+            assert r.status == 200
+            body, jar = await r.text(), r.cookies["sonora_login"].value
+        url = urllib.parse.urlparse(re.search(r'class="b" href="([^"]+)"', body)[1].replace("&amp;", "&"))
+        q = urllib.parse.parse_qs(url.query)
+        assert q["scope"] == ["user-read-currently-playing"]
+        assert q["redirect_uri"] == ["https://sonora.test/spotify/callback"]
+        async with s.get(f"{f.site}/spotify/callback", params={"code": "c", "state": q["state"][0]},
+                         headers={"Cookie": f"sonora_login={jar}"} if cookie else {}) as r:
+            return r.status, await r.text()
+
+
+async def set_up_owner(f):
+    f.text(OWNER, "/start")
+    await f.says(OWNER, "Step 1 of 2")
+    assert (await spotify_login(f, OWNER))[0] == 200
+    await f.says(OWNER, "Step 2 of 2")
+    f.connect(OWNER)
+    await f.says(OWNER, "all set")
+
+
+def go(coro):
+    asyncio.run(coro)
+
+
+def test_friend_joins_plays_and_leaves(tmp_path):
+    async def t():
+        async with world(tmp_path, 18100) as f:
+            f.text(ANN, "/start")
+            await f.says(ANN, "let you in")
+            f.tap(ANN, "join")
+            await f.says(ANN, "What's the email")
+            f.text(ANN, "not an email")
+            await f.says(ANN, "doesn't look like")
+            f.text(ANN, "ann@example.com")
+            await f.says(OWNER, "ann@example.com")
+            f.tap(ANN, f"ok:{ANN}")  # can't let yourself in
+            f.text(ANN, "/start")
+            await f.says(ANN, "asked to join")
+            f.tap(OWNER, f"ok:{ANN}")
+            await f.says(ANN, "You're in!")
+            await f.says(ANN, "Step 1 of 2")
+            await f.until(lambda: f.edits == ["Ann is in."], "email removed from owner's chat")
+            assert (await spotify_login(f, ANN))[0] == 200
+            f.connect(ANN)
+            await f.says(ANN, "all set")
+
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[ANN] == ["card-1", "ann-own"], "first card")
+            f.song = ("Two", True)
+            await f.until(lambda: f.photos[ANN] == ["card-2", "ann-own"], "replaced, not piled up")
+            f.song = ("Two", False)
+            await f.until(lambda: f.photos[ANN] == ["ann-own"], "paused song comes down")
+            f.song = ("Two", True)
+            await f.until(lambda: f.photos[ANN][0] == "card-3", "same song again")
+            f.text(ANN, "/pause")
+            await f.until(lambda: f.photos[ANN] == ["ann-own"], "/pause")
+            f.text(ANN, "/resume")
+            await f.until(lambda: f.photos[ANN][0] == "card-4", "/resume")
+
+            assert b"refresh-0" not in b"".join(p.read_bytes() for p in tmp_path.glob("t.db*"))
+            f.tap(ANN, "leave")
+            await f.says(ANN, "is deleted")
+            await f.says(OWNER, "left Sonora")
+            assert f.photos[ANN] == ["ann-own"]
+            assert b"Ann" not in b"".join(p.read_bytes() for p in tmp_path.glob("t.db*"))
+            asked = {k for m, form in f.calls if m == "getUpdates" for k in json.loads(form["allowed_updates"])}
+            assert asked == {"message", "callback_query", "business_connection"}
+    go(t())
+
+
+def test_own_photo_is_never_deleted(tmp_path):
+    async def t():
+        async with world(tmp_path, 18110) as f:
+            await set_up_owner(f)
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER][0] == "card-1", "card")
+            await asyncio.sleep(.1)
+            f.set_photos(OWNER, ["brand-new"] + f.photos[OWNER])
+            f.song = None
+            await f.says(OWNER, "left yours alone")
+            assert f.photos[OWNER] == ["brand-new", "card-1", "owner-own"]
+    go(t())
+
+
+def test_telegram_slow_to_report_the_new_photo(tmp_path):
+    async def t():
+        async with world(tmp_path, 18190) as f:
+            await set_up_owner(f)
+            f.lag = 2
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card")
+            f.song = ("Two", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-2", "owner-own"], "replaced, not piled up")
+            f.song = None
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
+    go(t())
+
+
+async def card_up(f):
+    await set_up_owner(f)
+    f.song = ("One", True)
+    await f.until(lambda: f.photos[OWNER][0] == "card-1", "card")
+    await asyncio.sleep(.15)  # confirmed
+
+
+def test_photo_changed_while_telegram_still_reports_the_card(tmp_path):
+    async def t():
+        f = Fakes()
+        f.keep = .8  # long enough to still be repeating itself when the next card is ready
+        async with world(tmp_path, 18200, f):
+            await card_up(f)
+            assert f.report(OWNER) == "card-1"  # and it'll go on saying so for a while
+            f.set_photos(OWNER, ["brand-new", "card-1", "owner-own"])
+            f.song = ("Two", True)
+            await f.says(OWNER, "left yours alone")
+            assert "brand-new" in f.photos[OWNER] and "owner-own" in f.photos[OWNER]
+    go(t())
+
+
+@pytest.mark.parametrize("n,fault", enumerate(["reply lost", "connection lost"]))
+def test_removal_worked_but_the_reply_was_lost(tmp_path, n, fault):
+    async def t():
+        async with world(tmp_path, 18210 + 10 * n) as f:
+            await card_up(f)
+            f.faults, f.song = [fault], None
+            await f.until(lambda: f.removed == 1, "taken down")
+            await asyncio.sleep(.5)
+            assert f.photos[OWNER] == ["owner-own"] and f.removed == 1
+            f.song = ("Two", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-2", "owner-own"], "carries on")
+    go(t())
+
+
+def test_removal_that_never_happened_is_not_repeated(tmp_path):
+    async def t():
+        async with world(tmp_path, 18230) as f:
+            await card_up(f)
+            f.faults, f.song = ["never happened"], None
+            await f.says(OWNER, "still showing")
+            await asyncio.sleep(.3)
+            assert f.photos[OWNER] == ["card-1", "owner-own"] and f.removed == 0
+    go(t())
+
+
+def test_photo_hidden_after_the_card_went_up(tmp_path):
+    async def t():
+        async with world(tmp_path, 18240) as f:
+            await card_up(f)
+            f.set_photos(OWNER, ["owner-own"])
+            f.hidden.add(OWNER)
+            f.song = None
+            await f.says(OWNER, "can't see your profile photo any more")
+            assert f.photos[OWNER] == ["owner-own"] and f.removed == 0
+    go(t())
+
+
+def test_hidden_photo_is_not_covered(tmp_path):
+    async def t():
+        async with world(tmp_path, 18250) as f:
+            await set_up_owner(f)
+            f.hidden.add(OWNER)
+            await asyncio.sleep(.1)
+            f.song = ("One", True)
+            await f.says(OWNER, "I can't see your profile photo, so")
+            assert f.cards == 0
+            f.hidden.clear()
+            f.text(OWNER, "/resume")
+            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "works once visible")
+    go(t())
+
+
+def test_own_photo_set_just_after_the_card_is_not_taken_for_it(tmp_path):
+    async def t():
+        async with world(tmp_path, 18260) as f:
+            await set_up_owner(f)
+            f.faults, f.song = ["reply lost"], ("One", True)  # so it has to work out what's showing
+            await f.until(lambda: f.cards == 1, "card")
+            f.set_photos(OWNER, ["brand-new", "card-1", "owner-own"])
+            await f.says(OWNER, "couldn't tell whether")
+            assert f.removed == 0
+    go(t())
+
+
+def test_the_gap_is_noticed(tmp_path):
+    """The one case Telegram gives no way to prevent: say so, and stop."""
+    async def t():
+        async with world(tmp_path, 18270) as f:
+            await card_up(f)
+            real = f.change
+
+            def change(method, uid, image):
+                f.set_photos(uid, ["brand-new"] + f.photos[uid])
+                real(method, uid, image)
+            f.change, f.song = change, None
+            await f.says(OWNER, "check that the new one is still there")
+            assert len(f.unlucky) == 1 and f.photos[OWNER] == ["card-1", "owner-own"]
+    go(t())
+
+
+def test_second_copy_refuses_to_start(tmp_path):
+    key = Fernet.generate_key()
+    first = Store(str(tmp_path / "x.db"), key)
+    with pytest.raises(SystemExit):
+        Store(str(tmp_path / "x.db"), key)
+    first.close()
+    Store(str(tmp_path / "x.db"), key).close()
+
+
+@pytest.mark.parametrize("seed", range(int(os.environ.get("CHAOS_FROM", 0)), int(os.environ.get("CHAOS", 6))))
+def test_chaos(tmp_path, seed):
+    """Random songs, photo changes, faults, pauses and crashes. world() fails if an own photo is ever deleted."""
+    async def t():
+        r, port = random.Random(seed), 19000 + 10 * (seed % 400)
+        f, own = Fakes(), 0
+        f.keep = r.choice([CACHE, .4])
+        async with world(tmp_path, port, f):
+            await set_up_owner(f)
+        for _ in range(4):
+            async with world(tmp_path, port, f):  # leaving this block kills the bot wherever it is
+                for _ in range(r.randint(3, 14)):
+                    act = r.choice(["song"] * 4 + ["stop", "add", "delete", "hide", "show", "show", "pause", "resume",
+                                                   "resume", "resume", "fault", "fault"])
+                    if act == "song":
+                        f.song = (f"Song {r.randint(1, 9)}", True)
+                    elif act == "stop":
+                        f.song = None
+                    elif act == "add":
+                        own += 1
+                        f.set_photos(OWNER, [f"own-{own}"] + f.photos[OWNER])
+                    elif act == "delete" and len(f.photos[OWNER]) > 1:
+                        f.set_photos(OWNER, f.photos[OWNER][1:])
+                    elif act == "hide":
+                        f.hidden.add(OWNER)
+                    elif act == "show":
+                        f.hidden.discard(OWNER)
+                    elif act in ("pause", "resume"):
+                        f.text(OWNER, "/" + act)
+                    elif act == "fault":
+                        f.faults.append(r.choice(["reply lost", "connection lost", "never happened", "too many"]))
+                    await asyncio.sleep(r.choice([0, .01, .04, .1, .2, .5]))
+        print(f"CHAOS cards={f.cards} removed={f.removed} unlucky={len(f.unlucky)} wrong={len(f.wrong)}")
+    go(t())
+
+
+def test_restart_with_card_up(tmp_path):
+    async def t():
+        async with world(tmp_path, 18120) as f:
+            await set_up_owner(f)
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER][0] == "card-1", "card")
+            await asyncio.sleep(.1)
+        f.song, f.updates = None, []
+        async with world(tmp_path, 18120, f):
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "cleaned up after restart")
+    go(t())
+
+
+def test_token_renewal_expiry_and_reconnect(tmp_path):
+    async def t():
+        async with world(tmp_path, 18130) as f:
+            await set_up_owner(f)
+            f.valid = set()  # access token stops working
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER][0] == "card-1", "renewed quietly")
+            assert f.refreshes == 1
+            f.valid, f.refresh_ok = set(), False
+            await f.says(OWNER, "Spotify has disconnected")
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "restored")
+            assert sum("disconnected" in x for x in f.texts(OWNER)) == 1
+            f.refresh_ok = True
+            f.text(OWNER, "/reconnect")
+            await f.says(OWNER, "Tap to connect")
+            assert (await spotify_login(f, OWNER))[0] == 200
+            await f.until(lambda: f.photos[OWNER][0] == "card-2", "back after reconnecting")
+    go(t())
+
+
+def test_login_link_is_safe(tmp_path):
+    async def t():
+        async with world(tmp_path, 18140) as f:
+            f.text(OWNER, "/start")
+            await f.says(OWNER, "Step 1 of 2")
+            assert (await spotify_login(f, OWNER, cookie=False))[0] == 403  # opened in another browser
+            async with aiohttp.ClientSession() as s:
+                async with s.get(f.link(OWNER)) as r:
+                    assert "Boss &lt;b&gt;" in await r.text()
+                async with s.get(f"{f.site}/connect/made-up") as r:
+                    assert r.status == 403
+                async with s.get(f"{f.site}/spotify/callback") as r:
+                    assert r.status == 403
+                for path in ("/", "/privacy", "/health"):
+                    async with s.get(f.site + path) as r:
+                        assert r.status == 200
+            link = f.link(OWNER)
+            assert (await spotify_login(f, OWNER))[0] == 200
+            async with aiohttp.ClientSession() as s, s.get(link) as r:
+                assert r.status == 403  # works once
+    go(t())
+
+
+def test_spotify_account_not_added(tmp_path):
+    async def t():
+        async with world(tmp_path, 18150) as f:
+            f.playing_status = 403
+            f.text(OWNER, "/start")
+            await f.says(OWNER, "Step 1 of 2")
+            status, body = await spotify_login(f, OWNER)
+            assert status == 403 and "on the list" in body
+            await f.says(OWNER, "didn't let that account in")
+    go(t())
+
+
+def test_permission_removed(tmp_path):
+    async def t():
+        async with world(tmp_path, 18160) as f:
+            await set_up_owner(f)
+            f.song = ("One", True)
+            await f.until(lambda: f.photos[OWNER][0] == "card-1", "card")
+            f.rights = False
+            f.song = ("Two", True)
+            await f.says(OWNER, "can't change your photo any more")
+            f.rights = True
+            f.set_photos(OWNER, ["owner-own"])
+            f.connect(OWNER)
+            await f.until(lambda: f.photos[OWNER][0] == "card-2", "works again")
+    go(t())
+
+
+def test_rate_limit_pauses_everything(tmp_path):
+    async def t():
+        async with world(tmp_path, 18170) as f:
+            await set_up_owner(f)
+            f.playing_status = 429
+            await asyncio.sleep(.3)
+            f.playing_status, f.song = 200, ("One", True)
+            await asyncio.sleep(.3)
+            assert f.cards == 0  # still waiting out Retry-After
+            await f.until(lambda: f.cards == 1, "resumes")
+    go(t())
+
+
+def test_places_run_out(tmp_path):
+    async def t():
+        async with world(tmp_path, 18180, max_users=0) as f:
+            f.text(ANN, "/start")
+            await f.says(ANN, "every place is taken")
+    go(t())
+
+
+def test_open_mode_skips_the_list(tmp_path):
+    async def t():
+        async with world(tmp_path, 18190, access="open") as f:
+            f.text(ANN, "/start")
+            await f.says(ANN, "Step 1 of 2")
+    go(t())
+
+
+@pytest.mark.parametrize("title,artist", [("夜に駆ける", "YOASOBI"), ("좋은 날", "아이유"), ("حبيبي", "عمرو دياب"),
+                                          ("Кукушка", "Кино"), ("(I Can't Get No) Satisfaction", "The Rolling Stones")])
+def test_cards_draw_every_script(title, artist):
+    for path, text in ((card.FONT_BOLD, title), (card.FONT_REGULAR, artist)):
+        chosen = card.pick_font(path, 40, text).path
+        assert {ord(c) for c in text if not c.isspace()} <= card._characters(chosen), chosen
+    assert Image.open(io.BytesIO(card.render(Track("x", title, [artist], None), jpeg()))).size == (800, 800)
+
+
+def test_no_boxes_for_by():
+    font = card.pick_font(card.FONT_REGULAR, 44, "عمرو دياب")
+    assert card.drawable("by عمرو دياب", font) == "عمرو دياب"
+    assert card.drawable("by Justice", card.pick_font(card.FONT_REGULAR, 44, "Justice")) == "by Justice"

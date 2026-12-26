@@ -3,108 +3,62 @@
 <h1 align="center">Sonora</h1>
 <p align="center">Your music within earshot.</p>
 
-Sonora shows what you're playing on Spotify on your Telegram profile. While music plays, your profile photo becomes a card with the song, the artist and the album art, and your bio can carry the song's link. When you stop, your normal photo and bio come back.
+Sonora is a Telegram bot that shows what you're playing on Spotify as your profile photo. While music plays, your photo becomes a card with the song, the artist and the album art. When you stop, your own photo comes back.
 
 <p align="center"><img src="docs/example.jpg" width="320" alt="Example now-playing card"></p>
 
-## You run your own copy
+People message the bot, connect Spotify in the browser, and let the bot change their profile photo under Telegram's **Chat Automation** settings.
 
-Sonora signs in to Telegram as you, because only your own account can change your profile photo. So there is no shared Sonora service to sign up for. Each person runs their own copy, with their own Telegram and Spotify keys, on a machine they control. Your login codes and keys never go to anyone else.
+## How it treats your photos
 
-## What you need
+Telegram lets a bot remove only "the current photo", so Sonora checks first:
 
-- An always-on machine that runs Docker: a home server, a Raspberry Pi, a NAS or a small cloud server.
-- Spotify Premium. Spotify only lets Premium accounts create the small developer app Sonora uses.
-- A Telegram account.
+- It removes a photo only right after a fresh look shows the exact card it put up.
+- It makes one attempt per card. If the reply is lost, it looks again and never retries that card.
+- If it can't see your photo, or something doesn't add up, it leaves everything alone and tells you.
 
-## Setup
+One gap remains: if you change your photo in the instant between that look and the removal, the new photo can be removed. The rules are written out at the top of [updater.py](sonora_bot/updater.py).
 
-About 15 minutes, once.
+## Who can use a copy
 
-### 1. Make a Spotify app
+Spotify's Personal tier allows the app's owner plus five people, each added by email under **User Management** in the Spotify dashboard. The bot asks for that email and sends it to the owner, who adds it and taps a button. If Spotify grants the app Business access, set `ACCESS=open` and that step disappears.
 
-1. Go to the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and choose **Create app**.
-2. Give it any name and description. Under **Redirect URIs**, add exactly `http://127.0.0.1:8080/callback`. Under the APIs used, tick **Web API**.
-3. Open the app's settings and note the **Client ID** and **Client secret**.
+## Run your own
 
-You are the only user of this app, so Spotify's limits on developer apps don't get in your way.
+You need a machine that runs Docker, an address with HTTPS that reaches it, and Spotify Premium.
 
-### 2. Get Telegram API keys
+1. **Telegram:** make a bot with [@BotFather](https://t.me/BotFather) and turn on **Secretary Mode** in its settings.
+2. **Spotify:** make an app in the [dashboard](https://developer.spotify.com/dashboard) with the **Web API** and the redirect URI `https://<your address>/spotify/callback`.
+3. **Files:**
 
-1. Sign in at [my.telegram.org](https://my.telegram.org) and open **API development tools**.
-2. Fill in any app title and short name (for example "Sonora").
-3. Note the **api_id** and **api_hash**.
+   ```bash
+   mkdir -p sonora/data && cd sonora
+   curl -fsSLO https://raw.githubusercontent.com/AhmedNSidd/sonora/main/compose.yaml
+   curl -fsSL https://raw.githubusercontent.com/AhmedNSidd/sonora/main/.env.example -o .env
+   ```
 
-### 3. Set up the folder
+   Fill in `.env`. Each setting is explained there.
+4. **Start:** run `docker compose up -d`, and point your HTTPS proxy at port 8080.
+5. Message your bot `/start` and set yourself up first.
 
-```bash
-mkdir sonora && cd sonora
-curl -fsSLO https://raw.githubusercontent.com/AhmedNSidd/sonora/main/compose.yaml
-mkdir data
-curl -fsSL https://raw.githubusercontent.com/AhmedNSidd/sonora/main/config.example.ini -o data/config.ini
-```
+Run only one copy per bot. A second one using the same data refuses to start.
 
-Open `data/config.ini` and fill in the four keys from steps 1 and 2. The other settings are explained in the file. In `compose.yaml`, set `TZ` to your time zone.
-
-### 4. Sign in
+## Tests
 
 ```bash
-docker compose run --rm sonora login
+docker build -t sonora . && docker run --rm -v "$PWD:/src:ro" -w /src sonora \
+  sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider tests"
 ```
 
-This asks for your Telegram phone number, then the code Telegram sends to your app, then your two-step verification password if you have one. Then it prints a Spotify link. Open it in any browser and approve. Spotify sends you to `127.0.0.1`, and that page usually won't load. That's expected: copy the full address from the address bar and paste it into the terminal.
-
-### 5. Start it
-
-```bash
-docker compose up -d
-```
-
-Play something on Spotify. Your profile updates within about 30 seconds.
-
-## Settings
-
-All in `data/config.ini`, under `[!SETTINGS!]`. Restart Sonora after changing them (`docker compose restart`).
-
-| Setting | Values | Default |
-| --- | --- | --- |
-| `bio` | `link` puts the song's Spotify link in your bio, `text` puts "🎵 Song - Artist", `off` leaves your bio alone | `link` |
-| `qr` | `True` adds a QR code of the song link in the photo's corner. The round crop hides it in chats; it shows when someone opens your photo. | `False` |
-| `apprise_url` | An [Apprise API](https://github.com/caronc/apprise-api) address for reminders (see below) | not set |
-
-## Commands
-
-Send these to yourself in Telegram (in **Saved Messages**):
-
-- `/sonora stop` pauses Sonora and puts your normal profile back.
-- `/sonora start` turns it back on.
-
-## Keeping Spotify connected
-
-Spotify ends each login after 6 months. Sonora logs a warning during the last week. To reconnect, without stopping Sonora:
-
-```bash
-docker compose exec sonora sonora login spotify
-```
-
-To get the warning on your phone instead of only in the log, set `apprise_url`, or fill in the `[!PUSHOVER!]` section with a [Pushover](https://pushover.net) app token and user key.
-
-### Optional: one-tap reconnect from your phone
-
-If you can reach the machine from the internet through a reverse proxy with HTTPS (for example `https://sonora.example.com`), Sonora can take the Spotify login itself:
-
-1. Point the proxy at Sonora's port 8080 and uncomment `ports` in `compose.yaml` (or put both on the same Docker network).
-2. In your Spotify app and in `config.ini`, set the redirect to `https://sonora.example.com/callback`.
-
-Reminders then come with a **Reconnect Spotify** link that finishes the login in one tap.
+They run the whole program against stand-in Telegram and Spotify servers, including random songs, photo changes, faults and crashes. Set `CHAOS=50` for more of those.
 
 ## Privacy
 
-Sonora talks only to Telegram and Spotify, plus your reminder service if you set one. It asks Spotify only for permission to see what's currently playing. Your Telegram login is stored in `data/default.session`, so keep the `data` folder private. You can end Sonora's Telegram login any time from Telegram's **Settings > Devices**.
+Sonora talks only to Telegram and Spotify. It stores each person's Telegram ID and name, their encrypted Spotify login, and what it needs to put their photo back. `/disconnect` deletes all of it. The bot's `/privacy` page has the details.
 
 ## Credits and license
 
-Sonora started from [tgbiofy](https://github.com/elpideus/tgbiofy) by elpideus, and has since been largely rewritten. Like tgbiofy, it is free software under the [GNU General Public License v3](LICENSE).
+Sonora started from [tgbiofy](https://github.com/elpideus/tgbiofy) by elpideus, and has since been rewritten. Like tgbiofy, it is free software under the [GNU General Public License v3](LICENSE).
 
 The Montserrat font is by the Montserrat Project Authors, under the [SIL Open Font License](fonts/OFL.txt).
 

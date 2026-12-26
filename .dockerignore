@@ -1,8 +1,8 @@
-data/
-docs/
 .git/
 .github/
-config.ini
-*.session
-.cache
+docs/
+tests/
+data/
+.env
+*.db*
 __pycache__/

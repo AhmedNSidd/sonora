@@ -2,11 +2,12 @@ services:
   sonora:
     image: ghcr.io/ahmednsidd/sonora:latest
     container_name: sonora
-    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      - TZ=Etc/UTC
     volumes:
       - ./data:/data
-    environment:
-      - TZ=Etc/UTC  # your time zone, for log timestamps
-    # Only needed for the optional one-tap reconnect link (see README).
-    # ports:
-    #   - "8080:8080"
+    ports:
+      - "127.0.0.1:8080:8080"  # put an HTTPS proxy in front of this
+    restart: unless-stopped

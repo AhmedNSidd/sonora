@@ -1,18 +1,16 @@
 FROM python:3.13-slim
 
+# Fonts for song titles Montserrat can't draw (Japanese, Korean, Chinese, Arabic, ...)
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-core libfribidi0 \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-COPY sonora.py .
+COPY sonora_bot sonora_bot
 COPY assets assets
 COPY fonts fonts
-RUN printf '#!/bin/sh\nexec python -u /app/sonora.py "$@"\n' > /usr/local/bin/sonora && \
-    chmod +x /usr/local/bin/sonora
 
-# config.ini, the Telegram and Spotify logins, and state files all live here.
-WORKDIR /data
 VOLUME /data
 EXPOSE 8080
-
-ENTRYPOINT ["sonora"]
+CMD ["python", "-u", "-m", "sonora_bot"]
