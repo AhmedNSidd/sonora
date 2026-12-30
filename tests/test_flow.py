@@ -271,6 +271,9 @@ def test_friend_joins_plays_and_leaves(tmp_path):
             await f.says(ANN, "let you in")
             f.tap(ANN, "join")
             await f.says(ANN, "What's the email")
+            f.text(ANN, "/start")  # and the button works a second time
+            f.tap(ANN, "join")
+            await f.until(lambda: sum("What's the email" in t for t in f.texts(ANN)) == 2, "asked for the email again")
             f.text(ANN, "not an email")
             await f.says(ANN, "doesn't look like")
             f.text(ANN, "ann@example.com")

@@ -160,7 +160,7 @@ class Bot:
         uid, data = query["from"]["id"], query.get("data", "")
         self._ensure(query["from"])
         row = self.store.get(uid)
-        if data == "join" and row["status"] == "new":
+        if data == "join" and row["status"] in ("new", "awaiting_email"):
             self.store.update(uid, status="awaiting_email")
             await self.tg.send(uid, "What's the email on your Spotify account? Spotify makes the person running "
                                     "Sonora add each tester by email, so I'll pass it on to them.")
