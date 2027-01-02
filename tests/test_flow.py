@@ -21,6 +21,7 @@ from sonora_bot.__main__ import run
 from sonora_bot.config import Config
 from sonora_bot.spotify import Track
 from sonora_bot.store import Store
+from sonora_bot.updater import next_look
 
 OWNER, ANN = 1, 2
 CACHE = .06  # how long the stand-in Telegram repeats an answer; 60 seconds for the real one
@@ -72,7 +73,7 @@ class Fakes:
         self.rights = True
         self.moving, self.no_videos = 0, False  # cards that were videos, and whether Telegram refuses them
         self.song = None
-        self.playing_status = 200
+        self.playing_status, self.retry_after, self.asked_spotify = 200, 1, 0
         self.refresh_ok = True
         self.valid = {"access-0"}
         self.refreshes = 0
@@ -205,12 +206,14 @@ class Fakes:
     async def playing(self, request):
         if request.headers["Authorization"].split()[1] not in self.valid:
             return web.json_response({}, status=401)
+        self.asked_spotify += 1
         if self.playing_status != 200:
-            return web.json_response({}, status=self.playing_status, headers={"Retry-After": "1"})
+            return web.json_response({"error": {"status": self.playing_status, "reason": "QUOTA_EXCEEDED"}},
+                                     status=self.playing_status, headers={"Retry-After": str(self.retry_after)})
         if self.song is None:
             return web.Response(status=204)
         name, is_playing = self.song
-        return web.json_response({"is_playing": is_playing, "item": {
+        return web.json_response({"is_playing": is_playing, "progress_ms": 1000, "item": {"duration_ms": 200000,
             "type": "track", "id": name, "name": name, "artists": [{"name": "Someone"}],
             "album": {"images": [{"url": f"{self.base}/art.jpg", "width": 640}]}}})
 
@@ -759,6 +762,26 @@ def test_rate_limit_pauses_everything(tmp_path):
             assert f.cards == 0  # still waiting out Retry-After
             await f.until(lambda: f.cards == 1, "resumes")
     go(t())
+
+
+def test_long_spotify_limit(tmp_path):
+    async def t():
+        async with world(tmp_path, 18430) as f:
+            await card_up(f)
+            f.playing_status, f.retry_after = 429, 60000
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "the last song doesn't stay up for hours")
+            asked = f.asked_spotify
+            await asyncio.sleep(.5)
+            assert f.asked_spotify == asked  # and Spotify is left alone
+            assert sum("limiting Sonora for the next 16.7 hours" in x for x in f.texts(OWNER)) == 1
+    go(t())
+
+
+def test_looks_again_when_the_song_ends():
+    def song(left):
+        return next_look(Track("x", "x", [], None, left), 30)
+    assert [song(x) for x in (200, 29, 10, 1)] == [30, 30, 12, 5]
+    assert song(0) == song(-3) == song(None) == 30  # stuck at the end, or Spotify didn't say
 
 
 def test_places_run_out(tmp_path):

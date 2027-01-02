@@ -1,11 +1,13 @@
 """Spotify login and "what's playing"."""
 import base64
+import logging
 import time
 import urllib.parse
 from dataclasses import dataclass
 
 import aiohttp
 
+log = logging.getLogger("sonora")
 SCOPE = "user-read-currently-playing"
 
 
@@ -31,6 +33,7 @@ class Track:
     title: str
     artists: list
     art_url: str | None
+    left: float | None = None  # seconds until it ends
 
 
 class Spotify:
@@ -60,6 +63,9 @@ class Spotify:
                     except ValueError:
                         wait = 60
                     self.paused_until = time.time() + max(wait, 1)
+                    reason = (body.get("error") or {}) if isinstance(body, dict) else {}
+                    reason = reason.get("reason", "rate limit") if isinstance(reason, dict) else "rate limit"
+                    log.warning("Spotify's limit was hit (%s): nothing more for %.0f seconds", reason, wait)
                     raise Limited(f"Spotify's limit was hit; waiting {wait:.0f}s")
                 return r.status, body
         except (aiohttp.ClientError, TimeoutError) as e:
@@ -98,9 +104,11 @@ class Spotify:
         if not body.get("is_playing") or not item or item.get("type", "track") != "track":
             return None
         images = (item.get("album") or {}).get("images") or []
+        length, progress = item.get("duration_ms"), body.get("progress_ms")
         return Track(id=item.get("id") or item.get("uri") or item["name"],  # local files have no id
                      title=item["name"], artists=[a["name"] for a in item.get("artists", [])],
-                     art_url=images[0]["url"] if images else None)
+                     art_url=images[0]["url"] if images else None,
+                     left=(length - progress) / 1000 if length and progress is not None else None)
 
     async def now_playing(self, token, on_refresh):
         """The current Track or None. on_refresh saves a renewed login before it's used."""

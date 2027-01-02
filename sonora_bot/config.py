@@ -19,10 +19,11 @@ class Config:
     db_path: str = "/data/sonora.db"
     port: int = 8080
     # Seconds
-    poll: float = 10
+    poll: float = 30                # at most; sooner when the song is about to end. Spotify has an unpublished
+                                    # quota for all of a developer's apps together, and going over can mean hours out
     poll_idle: float = 60           # once the normal photo is back; saves Spotify requests
     restore_after: float = 600      # silence before the normal photo comes back
-    update_cooldown: float = 70     # no use going below fresh_after: a card has to stay up that long
+    update_cooldown: float = 120    # Telegram limits photo changes without saying how much; this pace has held up
     settle: float = 1               # between looks while Telegram catches up with a photo change
     fresh_after: float = 65         # Telegram may repeat its last answer about a photo for 60 seconds
     # Overridden by the tests

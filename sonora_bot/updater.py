@@ -27,6 +27,13 @@ LOGIN_DAYS = 180   # Spotify ends each login after this long
 WARN_DAYS = 7
 
 
+def next_look(track, poll):
+    """Seconds until a song is worth asking about again: just after it ends, or after `poll` in case they skip it."""
+    if not track.left or track.left <= 0:
+        return poll
+    return min(poll, max(track.left + 2, 5))
+
+
 class Updater:
     def __init__(self, cfg, store, tg, spotify):
         self.cfg, self.store, self.tg, self.spotify = cfg, store, tg, spotify
@@ -37,6 +44,7 @@ class Updater:
         self.uncovered = {}                     # user_id -> their photo, as just seen under a card we removed
         self.on_left = None                     # called with someone's row once they've left
         self.started = time.monotonic()
+        self.limit_told = 0                     # when the limit we last told the owner about ends
 
     def wake(self, user_id):
         self.due.pop(user_id, None)
@@ -67,7 +75,9 @@ class Updater:
         try:
             wait = await self.check(uid)
         except Limited:
-            wait = max(self.cfg.poll, self.spotify.paused_until - time.time())
+            left = self.spotify.paused_until - time.time()
+            await self._warn_limited(left)
+            wait = max(self.cfg.poll, min(left, self.cfg.poll * 2))  # nothing is asked of Spotify until then, but cards still come down
         except TelegramError as e:
             log.warning("%s: %s", uid, e)
             wait = e.retry_after or (await self._recheck_connection(uid) if e.code in (400, 403) else self.cfg.poll)
@@ -103,6 +113,10 @@ class Updater:
                 return await self._take_down(uid) or cfg.poll
             try:
                 track = await self.spotify.now_playing(token, lambda t: self.store.save_token(uid, t))
+            except Limited:  # we can't tell what's playing, so after a while don't go on showing the last song
+                if time.time() - user["last_played"] >= cfg.restore_after:
+                    await self._take_down(uid)
+                raise
             except (NeedsLogin, NotOnList) as e:
                 log.info("%s: %s", uid, e)
                 self.store.update(uid, needs_login=1)
@@ -118,7 +132,7 @@ class Updater:
 
             self.store.update(uid, last_played=now)
             if track.id == user["track_id"]:
-                return cfg.poll
+                return next_look(track, cfg.poll)
             wait = user["last_update"] + cfg.update_cooldown - now
             if wait > 0:
                 return wait
@@ -316,6 +330,13 @@ class Updater:
         self.store.update(uid, conn_id=conn["id"] if conn["is_enabled"] else None, can_photo=int(allowed))
         self.wake(uid)
         return allowed
+
+    async def _warn_limited(self, left):
+        """Tell the owner once if Spotify has shut us out for long."""
+        if left > 600 and time.time() > self.limit_told:
+            self.limit_told = time.time() + left
+            await self.say(self.cfg.owner_id, f"Spotify is limiting Sonora for the next {left / 3600:.1f} hours. Songs "
+                                              "won't show for anyone until then. It carries on by itself.")
 
     async def _warn_expiring(self):
         today = datetime.now().date().isoformat()

@@ -148,7 +148,7 @@ class Bot:
         if row["paused"]:
             return await self.tg.send(uid, "Sonora is paused. Send /resume to show songs again.")
         await self.tg.send(uid, "You're all set. Play something on Spotify and your photo changes within about "
-                                "a minute. It changes at most about once a minute, and your own photo comes back "
+                                "a minute. It updates at most every 2 minutes, and your own photo comes back "
                                 "about 10 minutes after the music stops.\n\n" + HELP)
 
     def _connect_button(self, uid):
