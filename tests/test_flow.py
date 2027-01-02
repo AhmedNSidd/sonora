@@ -71,7 +71,7 @@ class Fakes:
         self.own = (20, 90, 160)        # what everyone's own photos look like
         self.wrong, self.unlucky, self.removed = [], [], 0
         self.faults = []                # how the next photo changes go wrong
-        self.rights = True
+        self.rights, self.progress = True, 100000
         self.moving, self.no_videos = 0, False  # cards that were videos, and whether Telegram refuses them
         self.song = None
         self.playing_status, self.retry_after, self.asked_spotify = 200, 1, 0
@@ -215,7 +215,7 @@ class Fakes:
         if self.song is None:
             return web.Response(status=204)
         name, is_playing = self.song
-        return web.json_response({"is_playing": is_playing, "progress_ms": 1000, "item": {"duration_ms": 200000,
+        return web.json_response({"is_playing": is_playing, "progress_ms": self.progress, "item": {"duration_ms": 200000,
             "type": "track", "id": name, "name": name, "artists": [{"name": "Someone"}],
             "album": {"images": [{"url": f"{self.base}/art.jpg", "width": 640}]}}})
 
@@ -776,10 +776,26 @@ def test_long_spotify_limit(tmp_path):
     go(t())
 
 
-def test_looks_again_when_the_song_ends():
+def test_skipped_songs_are_not_shown(tmp_path):
+    async def t():
+        async with world(tmp_path, 18450) as f:
+            await card_up(f)
+            f.progress = 14900
+            for song in ("Two", "Three", "Four"):
+                f.song = (song, True)
+                await asyncio.sleep(.2)
+            assert f.photos[OWNER] == ["card-1", "owner-own"]
+            f.progress = 15100
+            await f.until(lambda: f.photos[OWNER] == ["card-2", "owner-own"], "the one they stayed on")
+            expected = card.render(Track("Four", "Four", ["Someone"], None), jpeg(), jpeg(f.own))
+            assert card.is_card(f.images["card-2"], card.fingerprint(*expected))
+    go(t())
+
+
+def test_looks_again_when_the_next_song_could_show():
     def song(left):
-        return next_look(Track("x", "x", [], None, left), 30)
-    assert [song(x) for x in (200, 29, 10, 1)] == [30, 30, 12, 5]
+        return next_look(Track("x", "x", [], None, left), 30, 15)
+    assert [song(x) for x in (200, 29, 10, 1)] == [30, 30, 26, 17]
     assert song(0) == song(-3) == song(None) == 30  # stuck at the end, or Spotify didn't say
 
 
@@ -792,7 +808,7 @@ def test_speed_shares_a_budget_and_slows_after_a_limit(tmp_path):
         store.ensure(uid, "x")
         store.update(uid, status="approved", conn_id="c", can_photo=1, token=b"x", last_played=time.time())
         speeds.append(round(updater._poll()))
-    assert speeds == [10, 10, 15, 20, 25, 30]  # never more than 12 requests a minute
+    assert speeds == [15, 15, 15, 20, 25, 30]  # never more than 12 requests a minute
     for uid in range(3, 7):
         store.update(uid, last_played=0)  # the other four stop, and are looked at once a minute each
     assert round(updater._poll()) == 15

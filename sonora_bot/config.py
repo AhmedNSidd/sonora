@@ -20,7 +20,8 @@ class Config:
     port: int = 8080
     # Seconds
     poll: float = 30                # between looks at what someone's playing, at most
-    poll_fast: float = 10           # and at least, while requests stay within spotify_budget
+    poll_fast: float = 15           # and at least, while requests stay within spotify_budget
+    play_first: float = 15          # how far into a song they have to be to show it, so skipped ones never are
     poll_idle: float = 60           # once the normal photo is back; saves Spotify requests
     restore_after: float = 600      # silence before the normal photo comes back
     update_cooldown: float = 120    # between changes of someone's photo, after Telegram has refused any for going too fast

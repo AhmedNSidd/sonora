@@ -27,11 +27,11 @@ LOGIN_DAYS = 180   # Spotify ends each login after this long
 WARN_DAYS = 7
 
 
-def next_look(track, poll):
-    """Seconds until a song is worth asking about again: just after it ends, or after `poll` in case they skip it."""
+def next_look(track, poll, play_first):
+    """Seconds until it's worth asking again: when the next song could be shown, or `poll` in case they skip to one."""
     if not track.left or track.left <= 0:
         return poll
-    return min(poll, max(track.left + 2, 5))
+    return min(poll, track.left + play_first + 1)
 
 
 class Updater:
@@ -135,8 +135,10 @@ class Updater:
 
             self.store.update(uid, last_played=now)
             if f"{user['style']}:{track.id}" == user["track_id"]:
-                return next_look(track, self._poll())
+                return next_look(track, self._poll(), cfg.play_first)
             wait = user["last_update"] + self._cooldown() - now
+            if track.played is not None and track.played < cfg.play_first:  # they may still be skipping around
+                wait = max(wait, cfg.play_first - track.played + 1)
             if wait > 0:
                 return wait
             if not track.art_url:

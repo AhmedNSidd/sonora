@@ -33,7 +33,8 @@ class Track:
     title: str
     artists: list
     art_url: str | None
-    left: float | None = None  # seconds until it ends
+    left: float | None = None    # seconds until it ends
+    played: float | None = None  # and how far in they are
 
 
 class Spotify:
@@ -111,7 +112,8 @@ class Spotify:
         return Track(id=item.get("id") or item.get("uri") or item["name"],  # local files have no id
                      title=item["name"], artists=[a["name"] for a in item.get("artists", [])],
                      art_url=images[0]["url"] if images else None,
-                     left=(length - progress) / 1000 if length and progress is not None else None)
+                     left=(length - progress) / 1000 if length and progress is not None else None,
+                     played=progress / 1000 if progress is not None else None)
 
     async def now_playing(self, token, on_refresh):
         """The current Track or None. on_refresh saves a renewed login before it's used."""
