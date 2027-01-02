@@ -127,8 +127,11 @@ class Bot:
         if not row["can_photo"]:
             return await self.tg.send(
                 uid, "<b>Step 2 of 2: let me change your photo</b>\n\n"
-                     "1. Open Telegram's <b>Settings</b>. On iPhone, tap <b>Edit</b> at the top. On Android, tap "
-                     "<b>Account</b>. Scroll down to <b>Chat Automation</b>.\n"
+                     "1. Open <b>Chat Automation</b> in Telegram:\n"
+                     "• iPhone: <b>Settings</b>, <b>Edit</b> at the top, scroll down\n"
+                     "• Android: <b>Settings</b>, <b>Account</b>, scroll down\n"
+                     "• Computer app: <b>Settings</b>, <b>My Account</b>\n"
+                     "• Web: <b>Settings</b>, the ⋮ menu, <b>Edit Profile</b>, scroll down\n"
                      f"2. Add <code>@{self.username}</code>.\n"
                      "3. Choose <b>All Private Chats Except...</b>, then open <b>Excluded Chats</b> and tick every "
                      "chat category.\n"
@@ -213,8 +216,8 @@ class Bot:
     async def left(self, row):
         uid = row["user_id"]
         await self.updater.say(uid, "Done. Your Spotify login and everything else I stored about you is deleted."
-                               + (f"\n\nTo finish, remove @{self.username} in Telegram under Settings, Edit "
-                                  "(Account on Android), Chat Automation."
+                               + (f"\n\nTo finish, remove @{self.username} under Chat Automation, where you "
+                                  "added it."
                                   if row["conn_id"] else ""))
         if uid != self.cfg.owner_id and self.cfg.access == "invite":
             await self.updater.say(self.cfg.owner_id, f"{html.escape(row['name'])} left Sonora. You can remove them "

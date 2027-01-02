@@ -42,8 +42,8 @@ include. You can exclude them all, and Sonora doesn't request chat messages from
 <p>Only Telegram and Spotify, to do its job. Your song card is visible to anyone who can see your profile photo.</p>
 <h2>Leaving</h2>
 <p>Send <b>/disconnect</b> to the bot. Everything above is deleted straight away. You can also remove Sonora at
-<a href="https://www.spotify.com/account/apps/">spotify.com/account/apps</a> and in Telegram under Settings, Edit
-(Account on Android), Chat Automation.</p>
+<a href="https://www.spotify.com/account/apps/">spotify.com/account/apps</a> and in Telegram under Chat Automation,
+where you added it.</p>
 <p>Sonora is not made by or affiliated with Spotify or Telegram.</p>"""
 
 
