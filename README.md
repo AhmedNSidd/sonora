@@ -3,13 +3,13 @@
 <h1 align="center">Sonora</h1>
 <p align="center">Your music within earshot.</p>
 
-Sonora is a self-hosted Telegram bot that shows what you're playing on Spotify as your profile photo. While music plays, your photo becomes a card with the song, the artist and the album art. When you stop, your own photo comes back.
+Sonora is a self-hosted Telegram bot that shows what you're playing on Spotify as your profile photo. While music plays, the song, the artist and the album art sit on a small glass panel over your photo. When you stop, your own photo comes back.
 
 You run your own copy, with your own Telegram bot and Spotify app, for yourself and up to five friends. [Set it up](#run-your-own).
 
 <p align="center"><img src="docs/example-photo.jpg" width="280" alt="The song on a small glass panel over someone's own photo"> <img src="docs/example.jpg" width="280" alt="The album cover with the song and artist"></p>
 
-To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under **Chat Automation** in Telegram (Settings, then **Edit** on iPhone or **Account** on Android). `/style` switches between the album art and your own photo with the song on a small panel.
+To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under **Chat Automation** in Telegram (Settings, then **Edit** on iPhone or **Account** on Android). `/style` switches to a card with just the album art, and back.
 
 ## How it treats your photos
 

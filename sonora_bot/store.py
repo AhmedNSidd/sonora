@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     needs_login INTEGER NOT NULL DEFAULT 0,
     warned_day TEXT,
     track_id TEXT,                           -- song on the card right now
-    style TEXT NOT NULL DEFAULT 'art',       -- what cards are drawn over: art or photo (their own)
+    style TEXT NOT NULL DEFAULT 'photo',     -- what cards are drawn over: art or photo (their own)
     card TEXT NOT NULL DEFAULT 'none',       -- none, setting, up, removing (see updater.py)
     card_photo TEXT,                         -- Telegram's id for the card
     base_photo TEXT,                         -- the photo that was there before it
@@ -65,7 +65,7 @@ class Store:
         return self.db.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
 
     def ensure(self, user_id, name):
-        self.db.execute("INSERT INTO users (user_id, name) VALUES (?, ?) "
+        self.db.execute("INSERT INTO users (user_id, name, style) VALUES (?, ?, 'photo') "
                         "ON CONFLICT(user_id) DO UPDATE SET name=excluded.name", (user_id, name))
         return self.get(user_id)
 

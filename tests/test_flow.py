@@ -426,11 +426,11 @@ def test_own_photo_set_just_after_the_card_is_not_taken_for_it(tmp_path):
     go(t())
 
 
-async def pick_my_photo(f):
+async def pick_album_art(f):
     f.text(OWNER, "/style")
     await f.says(OWNER, "How should songs show up")
-    f.tap(OWNER, "style:photo")
-    await f.says(OWNER, "uses the My photo style")
+    f.tap(OWNER, "style:art")
+    await f.says(OWNER, "uses the Album art style")
 
 
 def corner(image):
@@ -442,18 +442,16 @@ def test_songs_over_your_own_photo(tmp_path):
     async def t():
         async with world(tmp_path, 18300) as f:
             await card_up(f)
-            assert corner(f.images["card-1"]) == "album art"
-            await pick_my_photo(f)
+            assert corner(f.images["card-1"]) == "own photo"  # what everybody starts with
             for n, song in ((2, "Two"), (3, "Three")):
                 f.song = (song, True)
                 await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
                 # Drawn on their real photo, never on the last card
                 expected = card.render(Track(song, song, ["Someone"], None), jpeg(), jpeg(f.own))
                 assert card.is_card(f.images[f"card-{n}"], card.fingerprint(*expected))
-            f.tap(OWNER, "style:art")
-            await f.says(OWNER, "uses the Album art style")
+            await pick_album_art(f)
             f.song = ("Four", True)
-            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "album art again")
+            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "album art")
             assert corner(f.images["card-4"]) == "album art"
             f.song = None
             await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
@@ -467,7 +465,6 @@ def test_copy_of_your_own_photo_is_not_taken_for_the_card(tmp_path, n, own):
         async with world(tmp_path, 18310 + 10 * n) as f:
             f.own = own
             await set_up_owner(f)
-            await pick_my_photo(f)
             f.faults, f.song = ["reply lost"], ("One", True)
             await f.until(lambda: f.cards == 1, "card")
             f.set_photos(OWNER, ["brand-new", "card-1", "owner-own"])
@@ -500,7 +497,6 @@ def test_own_photo_that_wont_download_is_tried_again(tmp_path):
     async def t():
         async with world(tmp_path, 18350) as f:
             await set_up_owner(f)
-            await pick_my_photo(f)
             f.broken, f.song = {"owner-own"}, ("One", True)
             await asyncio.sleep(.5)
             assert f.cards == 0 and f.photos[OWNER] == ["owner-own"]
@@ -510,7 +506,7 @@ def test_own_photo_that_wont_download_is_tried_again(tmp_path):
     go(t())
 
 
-def test_older_database_gets_the_album_art_style(tmp_path):
+def test_older_database_keeps_album_art_but_newcomers_start_with_their_photo(tmp_path):
     path, key = str(tmp_path / "x.db"), Fernet.generate_key()
     store = Store(path, key)
     store.ensure(ANN, "Ann")
@@ -518,6 +514,7 @@ def test_older_database_gets_the_album_art_style(tmp_path):
     store.close()
     store = Store(path, key)
     assert store.get(ANN)["style"] == "art"
+    assert store.ensure(OWNER, "Owner")["style"] == "photo"
     store.close()
 
 
@@ -557,7 +554,7 @@ def test_chaos(tmp_path, seed):
         async with world(tmp_path, port, f):
             await set_up_owner(f)
             if seed % 2:
-                await pick_my_photo(f)
+                await pick_album_art(f)
         for _ in range(4):
             async with world(tmp_path, port, f):  # leaving this block kills the bot wherever it is
                 for _ in range(r.randint(3, 14)):

@@ -9,10 +9,10 @@ from .telegram import TelegramError
 log = logging.getLogger("sonora")
 EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
 HELP = ("/start: see where you are and what's next\n/pause: put your own photo back for now\n"
-        "/resume: start showing songs again\n/style: show the album art, or the song on your own photo\n/reconnect: connect Spotify again\n"
+        "/resume: start showing songs again\n/style: show the song on your own photo, or the album art\n/reconnect: connect Spotify again\n"
         "/disconnect: leave Sonora and delete your data\n/privacy: what Sonora stores")
 
-STYLES = {"art": "Album art", "photo": "My photo"}
+STYLES = {"photo": "My photo", "art": "Album art"}
 
 
 def button(text, data=None, url=None):
@@ -30,7 +30,7 @@ class Bot:
         await self.tg.call("setMyCommands", commands=[
             {"command": c, "description": d} for c, d in
             [("start", "Set up, or see your status"), ("pause", "Put your own photo back"),
-             ("resume", "Show songs again"), ("style", "Album art, or your own photo"),
+             ("resume", "Show songs again"), ("style", "Your own photo, or album art"),
              ("reconnect", "Connect Spotify again"),
              ("disconnect", "Leave and delete your data"), ("privacy", "What Sonora stores")]])
         log.info("running as @%s", self.username)
@@ -86,8 +86,8 @@ class Bot:
             self.updater.wake(uid)
             await self.status(uid)
         elif command == "/style" and row["status"] == "approved":
-            await self.tg.send(uid, "How should songs show up?\n\n<b>Album art</b>: the song's cover fills your photo.\n"
-                                    "<b>My photo</b>: your own photo stays, with the song on a small glass panel.",
+            await self.tg.send(uid, "How should songs show up?\n\n<b>My photo</b>: your own photo stays, with the song on a small "
+                                    "glass panel.\n<b>Album art</b>: the song's cover fills your photo.",
                                [button(("✓ " if row["style"] == style else "") + name, f"style:{style}")
                                 for style, name in STYLES.items()])
         elif command == "/reconnect" and row["status"] == "approved":
