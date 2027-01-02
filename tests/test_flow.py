@@ -516,28 +516,18 @@ def test_rain(tmp_path):
 
 
 @pytest.mark.parametrize("n,clip", list(enumerate([True, False])))
-def test_who_is_offered_rain(tmp_path, n, clip):
+def test_rain_needs_a_clip(tmp_path, n, clip):
     async def t():
         if clip:
             add_rain(tmp_path)
         async with world(tmp_path, 18410 + 10 * n, access="open") as f:
-            def style(premium):
-                who = {"id": ANN, "first_name": "Ann", "is_premium": premium}
-
-                def text(words):
-                    f.push(message={"message_id": 1, "chat": {"id": ANN, "type": "private"}, "text": words, "from": who})
-                text("/style")
-                f.push(callback_query={"id": "q", "from": who, "data": "style:rain", "message": {"message_id": 7}})
-                text("/privacy")  # answered last
-            for count, premium in ((1, False), (2, True)):
-                style(premium)
-                await f.until(lambda: sum("What Sonora stores" in x for x in f.texts(ANN)) == count, "answered")
-                can = premium and clip
-                assert any("How should your photo" in x for x in f.texts(ANN)) == can
-                assert (f.edits != []) == can
-                menus = [form for m, form in f.calls if m == "setMyCommands"]
-                assert ('"style"' in menus[-1]["commands"] and json.loads(menus[-1]["scope"])["chat_id"] == ANN) == can
-                assert any("With Telegram Premium" in x for x in f.texts(ANN)) == clip
+            f.text(ANN, "/style")
+            f.tap(ANN, "style:rain")
+            f.text(ANN, "/privacy")  # answered last
+            await f.says(ANN, "What Sonora stores")
+            menu = [form["commands"] for m, form in f.calls if m == "setMyCommands"]
+            assert len(menu) == 1 and ('"style"' in menu[0]) == clip
+            assert any("How should your photo" in x for x in f.texts(ANN)) == (f.edits != []) == clip
     go(t())
 
 

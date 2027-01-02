@@ -26,15 +26,12 @@ class Bot:
     def __init__(self, cfg, store, tg, updater):
         self.cfg, self.store, self.tg, self.updater = cfg, store, tg, updater
         self.username = ""
-        self.premium = {}  # user_id -> whether they have Telegram Premium, as last seen
-        self.menus = {}    # user_id, or None for everyone -> the commands in their menu
         updater.on_left = self.left
 
     async def run(self):
         self.username = (await self.tg.call("getMe"))["username"]
-        await self._menu(None)
-        for row in self.store.active():  # everyone else gets theirs when they next write
-            await self._menu(row["user_id"])
+        await self.tg.call("setMyCommands", commands=[{"command": name, "description": text}
+                                                      for name, (text, _) in self._commands().items()])
         log.info("running as @%s", self.username)
         offset = 0
         while True:
@@ -67,41 +64,22 @@ class Bot:
                 await self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
         elif (msg := update.get("message")) and msg["chat"]["type"] == "private" and msg.get("text"):
             self._ensure(msg["from"])
-            await self._menu(msg["from"]["id"])
             await self.on_text(msg["from"], msg["text"].strip())
 
     def _ensure(self, user):
-        self.premium[user["id"]] = bool(user.get("is_premium"))
         name = " ".join(filter(None, [user.get("first_name"), user.get("last_name")]))
         row = self.store.ensure(user["id"], name + (f" (@{user['username']})" if user.get("username") else ""))
         if row["status"] not in ("approved", "leaving") and (user["id"] == self.cfg.owner_id or self.cfg.access == "open"):
             self.store.update(user["id"], status="approved")
 
-    def _styles(self, uid):
-        """Rain moves, and only Telegram Premium shows that in chats. The owner can try it either way."""
-        row = self.store.get(uid)
-        rain = self.cfg.rain_clip and (self.premium.get(uid, row["style"] == "rain") or uid == self.cfg.owner_id)
-        return {style: name for style, name in STYLES.items() if style != "rain" or rain}
+    def _styles(self):
+        return {style: name for style, name in STYLES.items() if style != "rain" or self.cfg.rain_clip}
 
-    def _commands(self, uid):
-        """The commands that do something for them. With one style, there's nothing to choose."""
-        choice = uid and len(self._styles(uid)) > 1
-        return {name: texts for name, texts in COMMANDS.items() if name != "style" or choice}
+    def _commands(self):
+        return {name: texts for name, texts in COMMANDS.items() if name != "style" or len(self._styles()) > 1}
 
-    def _help(self, uid):
-        return "\n".join(f"/{name}: {text}" for name, (_, text) in self._commands(uid).items())
-
-    async def _menu(self, uid):
-        """Telegram's command menu: for everyone, or for one person if theirs differs or has changed."""
-        commands = self._commands(uid)
-        if self.menus.get(uid, self.menus.get(None)) == list(commands):
-            return
-        try:
-            await self.tg.call("setMyCommands", scope={"type": "chat", "chat_id": uid} if uid else None,
-                               commands=[{"command": name, "description": text} for name, (text, _) in commands.items()])
-            self.menus[uid] = list(commands)
-        except TelegramError as e:
-            log.warning("%s", e)
+    def _help(self):
+        return "\n".join(f"/{name}: {text}" for name, (_, text) in self._commands().items())
 
     async def on_text(self, user, text):
         uid, row = user["id"], self.store.get(user["id"])
@@ -115,12 +93,8 @@ class Bot:
             self.store.update(uid, paused=0)
             self.updater.wake(uid)
             await self.status(uid)
-        elif command == "/style" and row["status"] == "approved":
-            if len(self._styles(uid)) > 1:
-                await self.tg.send(uid, "How should your photo look while music plays?", self._style_buttons(uid))
-            else:
-                await self.tg.send(uid, "Songs show up over your own photo. " + (
-                    "With Telegram Premium, you can add rain to it." if self.cfg.rain_clip else "There's only this one style."))
+        elif command == "/style" and row["status"] == "approved" and len(self._styles()) > 1:
+            await self.tg.send(uid, "How should your photo look while music plays?", self._style_buttons(uid))
         elif command == "/reconnect" and row["status"] == "approved":
             await self.tg.send(uid, "Tap to connect Spotify again.", [self._connect_button(uid)])
         elif command == "/disconnect":
@@ -130,7 +104,7 @@ class Bot:
         elif command == "/privacy":
             await self.tg.send(uid, f"What Sonora stores and why: {self.cfg.public_url}/privacy")
         elif command == "/help":
-            await self.tg.send(uid, self._help(uid))
+            await self.tg.send(uid, self._help())
         elif command is None and row["status"] == "awaiting_email":
             await self._request(uid, row, text)
         else:
@@ -173,17 +147,17 @@ class Bot:
             return await self.tg.send(uid, "Sonora is paused. Send /resume to show songs again.")
         await self.tg.send(uid, "You're all set. Play something on Spotify and your photo changes within about "
                                 "a minute. It changes at most once every minute or two, and your own photo comes back "
-                                "about 10 minutes after the music stops.\n\n" + self._help(uid))
+                                "about 10 minutes after the music stops.\n\n" + self._help())
 
     def _style_buttons(self, uid):
         now = self.store.get(uid)["style"]
-        return [button(("✓ " if style == now else "") + name, f"style:{style}") for style, name in self._styles(uid).items()]
+        return [button(("✓ " if style == now else "") + name, f"style:{style}") for style, name in self._styles().items()]
 
     async def _pick_style(self, query, style):
         """Switch right away, also for the song that's showing, and move the tick in the same message."""
         uid = query["from"]["id"]
         row = self.store.get(uid)
-        if style not in self._styles(uid) or style == row["style"]:
+        if style not in self._styles() or style == row["style"]:
             return
         self.store.update(uid, style=style)
         self.updater.wake(uid)
