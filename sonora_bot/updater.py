@@ -134,7 +134,7 @@ class Updater:
                 return await self._take_down(uid) or cfg.poll_idle
 
             self.store.update(uid, last_played=now)
-            if track.id == user["track_id"]:
+            if f"{user['style']}:{track.id}" == user["track_id"]:
                 return next_look(track, self._poll())
             wait = user["last_update"] + self._cooldown() - now
             if wait > 0:
@@ -218,9 +218,9 @@ class Updater:
                                          "<b>Profile Photos</b>, and let everybody or this bot see it. If you don't, "
                                          "add one.")
             return self.cfg.poll
+        style = self.store.get(uid)["style"]
         try:
-            style = self.store.get(uid)["style"]
-            photo = await self.tg.download(base[1]) if style != "art" else None
+            photo = await self.tg.download(base[1])
             image, text = await asyncio.to_thread(card.render, track, art, photo)
         except (TelegramError, OSError) as e:
             log.warning("%s: couldn't make a card, trying again soon: %s", uid, e)
@@ -231,7 +231,7 @@ class Updater:
         if user["paused"] or user["status"] != "approved" or not user["conn_id"]:
             return 0
         self.store.update(uid, card="setting", card_photo=None, base_photo=base[0], card_print=looks,
-                          track_id=track.id, last_update=time.time())
+                          track_id=f"{style}:{track.id}", last_update=time.time())
         try:
             self.store.count("photo")
             try:

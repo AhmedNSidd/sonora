@@ -7,11 +7,11 @@ Sonora is a self-hosted Telegram bot that shows what you're playing on Spotify a
 
 You run your own copy, with your own Telegram bot and Spotify app, for yourself and up to five friends. [Set it up](#run-your-own).
 
-<p align="center"><img src="docs/example-photo.jpg" width="280" alt="The song on a small glass panel over someone's own photo"> <img src="docs/example.jpg" width="280" alt="The album cover with the song and artist"></p>
+<p align="center"><img src="docs/example-photo.jpg" width="280" alt="The song on a small glass panel over someone's own photo"></p>
 
-To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under **Chat Automation** in Telegram (in Settings, on the page where you edit your profile). `/style` switches to a card with just the album art, and back.
+To use it, you or a friend message your bot, connect Spotify in the browser, and let the bot change your profile photo under **Chat Automation** in Telegram (in Settings, on the page where you edit your profile).
 
-For a card with rain running down it, put a short looping video of rain on black at `data/rain.mp4`. `/style` then offers **Rain** to people with Telegram Premium, which is what makes photos move in chats.
+For rain running down the card, put a short looping video of rain on black at `data/rain.mp4`. People with Telegram Premium, which is what makes photos move in chats, can then turn it on with `/style`.
 
 ## How it treats your photos
 

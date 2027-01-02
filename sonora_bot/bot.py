@@ -8,11 +8,14 @@ from .telegram import TelegramError
 
 log = logging.getLogger("sonora")
 EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
-HELP = ("/start: see where you are and what's next\n/pause: put your own photo back for now\n"
-        "/resume: start showing songs again\n/style: show the song on your own photo, or the album art\n/reconnect: connect Spotify again\n"
-        "/disconnect: leave Sonora and delete your data\n/privacy: what Sonora stores")
-
-STYLES = {"photo": "My photo", "art": "Album art", "rain": "Rain"}
+COMMANDS = {"start": ("Set up, or see your status", "see where you are and what's next"),
+            "pause": ("Put your own photo back", "put your own photo back for now"),
+            "resume": ("Show songs again", "start showing songs again"),
+            "style": ("Turn rain on or off", "turn rain on or off"),
+            "reconnect": ("Connect Spotify again", "connect Spotify again"),
+            "disconnect": ("Leave and delete your data", "leave Sonora and delete your data"),
+            "privacy": ("What Sonora stores", "what Sonora stores")}
+STYLES = {"photo": "My photo", "rain": "My photo with rain"}
 
 
 def button(text, data=None, url=None):
@@ -23,16 +26,15 @@ class Bot:
     def __init__(self, cfg, store, tg, updater):
         self.cfg, self.store, self.tg, self.updater = cfg, store, tg, updater
         self.username = ""
+        self.premium = {}  # user_id -> whether they have Telegram Premium, as last seen
+        self.menus = {}    # user_id, or None for everyone -> the commands in their menu
         updater.on_left = self.left
 
     async def run(self):
         self.username = (await self.tg.call("getMe"))["username"]
-        await self.tg.call("setMyCommands", commands=[
-            {"command": c, "description": d} for c, d in
-            [("start", "Set up, or see your status"), ("pause", "Put your own photo back"),
-             ("resume", "Show songs again"), ("style", "Your own photo, or album art"),
-             ("reconnect", "Connect Spotify again"),
-             ("disconnect", "Leave and delete your data"), ("privacy", "What Sonora stores")]])
+        await self._menu(None)
+        for row in self.store.active():  # everyone else gets theirs when they next write
+            await self._menu(row["user_id"])
         log.info("running as @%s", self.username)
         offset = 0
         while True:
@@ -65,18 +67,41 @@ class Bot:
                 await self.tg.call("answerCallbackQuery", callback_query_id=query["id"])
         elif (msg := update.get("message")) and msg["chat"]["type"] == "private" and msg.get("text"):
             self._ensure(msg["from"])
+            await self._menu(msg["from"]["id"])
             await self.on_text(msg["from"], msg["text"].strip())
 
     def _ensure(self, user):
+        self.premium[user["id"]] = bool(user.get("is_premium"))
         name = " ".join(filter(None, [user.get("first_name"), user.get("last_name")]))
         row = self.store.ensure(user["id"], name + (f" (@{user['username']})" if user.get("username") else ""))
         if row["status"] not in ("approved", "leaving") and (user["id"] == self.cfg.owner_id or self.cfg.access == "open"):
             self.store.update(user["id"], status="approved")
 
-    def _styles(self, user):
+    def _styles(self, uid):
         """Rain moves, and only Telegram Premium shows that in chats. The owner can try it either way."""
-        rain = self.cfg.rain_clip and (user.get("is_premium") or user["id"] == self.cfg.owner_id)
+        row = self.store.get(uid)
+        rain = self.cfg.rain_clip and (self.premium.get(uid, row["style"] == "rain") or uid == self.cfg.owner_id)
         return {style: name for style, name in STYLES.items() if style != "rain" or rain}
+
+    def _commands(self, uid):
+        """The commands that do something for them. With one style, there's nothing to choose."""
+        choice = uid and len(self._styles(uid)) > 1
+        return {name: texts for name, texts in COMMANDS.items() if name != "style" or choice}
+
+    def _help(self, uid):
+        return "\n".join(f"/{name}: {text}" for name, (_, text) in self._commands(uid).items())
+
+    async def _menu(self, uid):
+        """Telegram's command menu: for everyone, or for one person if theirs differs or has changed."""
+        commands = self._commands(uid)
+        if self.menus.get(uid, self.menus.get(None)) == list(commands):
+            return
+        try:
+            await self.tg.call("setMyCommands", scope={"type": "chat", "chat_id": uid} if uid else None,
+                               commands=[{"command": name, "description": text} for name, (text, _) in commands.items()])
+            self.menus[uid] = list(commands)
+        except TelegramError as e:
+            log.warning("%s", e)
 
     async def on_text(self, user, text):
         uid, row = user["id"], self.store.get(user["id"])
@@ -91,12 +116,11 @@ class Bot:
             self.updater.wake(uid)
             await self.status(uid)
         elif command == "/style" and row["status"] == "approved":
-            styles = self._styles(user)
-            await self.tg.send(uid, "How should songs show up?\n\n<b>My photo</b>: your own photo stays, with the song on a small "
-                                    "glass panel.\n<b>Album art</b>: the song's cover fills your photo."
-                               + ("\n<b>Rain</b>: your own photo, with rain running down it." if "rain" in styles else ""),
-                               [button(("✓ " if row["style"] == style else "") + name, f"style:{style}")
-                                for style, name in styles.items()])
+            if len(self._styles(uid)) > 1:
+                await self.tg.send(uid, "How should your photo look while music plays?", self._style_buttons(uid))
+            else:
+                await self.tg.send(uid, "Songs show up over your own photo. " + (
+                    "With Telegram Premium, you can add rain to it." if self.cfg.rain_clip else "There's only this one style."))
         elif command == "/reconnect" and row["status"] == "approved":
             await self.tg.send(uid, "Tap to connect Spotify again.", [self._connect_button(uid)])
         elif command == "/disconnect":
@@ -106,7 +130,7 @@ class Bot:
         elif command == "/privacy":
             await self.tg.send(uid, f"What Sonora stores and why: {self.cfg.public_url}/privacy")
         elif command == "/help":
-            await self.tg.send(uid, HELP)
+            await self.tg.send(uid, self._help(uid))
         elif command is None and row["status"] == "awaiting_email":
             await self._request(uid, row, text)
         else:
@@ -149,7 +173,26 @@ class Bot:
             return await self.tg.send(uid, "Sonora is paused. Send /resume to show songs again.")
         await self.tg.send(uid, "You're all set. Play something on Spotify and your photo changes within about "
                                 "a minute. It changes at most once every minute or two, and your own photo comes back "
-                                "about 10 minutes after the music stops.\n\n" + HELP)
+                                "about 10 minutes after the music stops.\n\n" + self._help(uid))
+
+    def _style_buttons(self, uid):
+        now = self.store.get(uid)["style"]
+        return [button(("✓ " if style == now else "") + name, f"style:{style}") for style, name in self._styles(uid).items()]
+
+    async def _pick_style(self, query, style):
+        """Switch right away, also for the song that's showing, and move the tick in the same message."""
+        uid = query["from"]["id"]
+        row = self.store.get(uid)
+        if style not in self._styles(uid) or style == row["style"]:
+            return
+        self.store.update(uid, style=style)
+        self.updater.wake(uid)
+        then = ("Sonora is paused. Send /resume to see it." if row["paused"] else
+                "Changing your photo now. Give it a minute or two." if row["card"] != "none" else
+                "You'll see it when you play something.")
+        await self.tg.call("editMessageText", chat_id=uid, message_id=query["message"]["message_id"],
+                           text=f"How should your photo look while music plays?\n\n{then}",
+                           reply_markup={"inline_keyboard": self._style_buttons(uid)})
 
     def _connect_button(self, uid):
         return button("Connect Spotify", url=f"{self.cfg.public_url}/connect/{self.store.new_login(uid)}")
@@ -175,9 +218,8 @@ class Bot:
             self.store.update(uid, status="awaiting_email")
             await self.tg.send(uid, "What's the email on your Spotify account? Spotify makes the person running "
                                     "Sonora add each tester by email, so I'll pass it on to them.")
-        elif data.startswith("style:") and data[6:] in self._styles(query["from"]) and row["status"] == "approved":
-            self.store.update(uid, style=data[6:])
-            await self.tg.send(uid, f"Done. The next song uses the {STYLES[data[6:]]} style.")
+        elif data.startswith("style:") and row["status"] == "approved":
+            await self._pick_style(query, data[6:])
         elif data == "leave":
             await self.leave(uid)
         elif data == "stay":

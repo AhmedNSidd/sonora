@@ -29,10 +29,9 @@ PRIVACY = """
 <li>Your Telegram user ID, name and username.</li>
 <li>Your Spotify login, encrypted. It lets Sonora see what you're playing.</li>
 <li>Telegram's reference for the connection you allowed, and for your current photo, so your own comes back.</li>
-<li>The card style you picked.</li>
+<li>Whether you picked rain.</li>
 <li>Spotify's ID for the song on your card, and when you last played something. No listening history.</li></ul>
-<p>In the My photo style, which you start with, and the Rain style, Sonora downloads your photo from Telegram for each card and doesn't
-keep a copy. The Album art style doesn't need it.</p>
+<p>Sonora downloads your photo from Telegram to make each card, and doesn't keep a copy.</p>
 <p>If you ask to join the test, the Spotify email you send goes to the person running Sonora in a Telegram message,
 and to Spotify when they add you. Sonora doesn't save it.</p>
 <h2>Chat Automation</h2>

@@ -83,24 +83,14 @@ def _logo(width):
     return logo.resize((width, round(logo.height * width / logo.width)), Image.LANCZOS)
 
 
-def _colour(art):
-    """A dark colour from the cover, for white text to sit on."""
-    colour = art.resize((1, 1), Image.BOX).getpixel((0, 0))
-    return tuple(round(c * 62 / max(*colour, 62)) for c in colour)
-
-
 def _open(picture):
     return Image.open(io.BytesIO(picture)).convert("RGB")
 
 
-def render(track, art, photo=None):
-    """The card for a Spotify track, over someone's own photo or else a plain colour. Also where its text is, without
-    the logo, which is the same on every card. The cover and titles stay as Spotify gives them, as its rules ask."""
-    art, artists = _open(art), ", ".join(track.artists) or "Unknown Artist"
-    if photo:
-        img, text = _glass(_open(photo), art, track.title, artists)
-    else:
-        img, text = _cover(art, track.title, artists)
+def render(track, art, photo):
+    """The card for a Spotify track, over someone's own photo. Also where its text is, without the logo, which is the
+    same on every card. The cover and titles stay as Spotify gives them, as its rules ask."""
+    img, text = _glass(_open(photo), _open(art), track.title, ", ".join(track.artists) or "Unknown Artist")
     out = io.BytesIO()
     img.resize((SIZE, SIZE), Image.LANCZOS).save(out, "JPEG", quality=95)
     return out.getvalue(), tuple(v // Q for v in text)
@@ -131,24 +121,8 @@ def _glass(photo, art, title, artists):
     return img, (x, top + 12 * Q, x + width - logo.width - 6 * Q, bottom - 12 * Q)
 
 
-def _cover(art, title, artists):
-    """The whole cover on a colour taken from it."""
-    img = Image.new("RGB", (SIZE * Q, SIZE * Q), _colour(art))
-    bold, regular = pick_font(FONT_BOLD, 44 * Q, title), pick_font(FONT_REGULAR, 32 * Q, artists)
-    lines = _lines(drawable(title, bold), bold, 540 * Q)
-    _paste_rounded(img, art, (200 * Q, 90 * Q, 600 * Q, 490 * Q), 8 * Q)
-    draw, y = ImageDraw.Draw(img), 540 * Q
-    for line in lines:
-        draw.text((SIZE * Q // 2, y), line, font=bold, fill=WHITE, anchor="mm")
-        y += 52 * Q
-    draw.text((SIZE * Q // 2, y), _shorten(drawable(artists, regular), regular, 460 * Q), font=regular, fill=SOFT, anchor="mm")
-    logo = _logo(120 * Q)
-    img.paste(logo, ((SIZE * Q - logo.width) // 2, y + 36 * Q), logo)
-    return img, (120 * Q, 505 * Q, 680 * Q, y + 25 * Q)
-
-
 def rain(image, text, clip):
-    """A My photo card as a short looping video, with rain running down it. The clip is rain on black. It stays off the
+    """A card as a short looping video, with rain running down it. The clip is rain on black. It stays off the
     panel, so the song is easy to read and the card is recognised by its text like any other."""
     still, size = _open(image), (SIZE, SIZE)
     box = (110, text[1] - 12, 690, text[3] + 12)  # the panel, as _glass draws it

@@ -58,7 +58,7 @@ def add_rain(tmp_path):
 
 class Fakes:
     def __init__(self):
-        self.updates, self.sent, self.edits, self.calls = [], [], [], []
+        self.updates, self.sent, self.edits, self.keyboards, self.calls = [], [], [], [], []
         self.photos = {OWNER: ["owner-own"], ANN: ["ann-own"]}  # newest first
         self.cards = 0
         self.lag, self.stale = 0, {}
@@ -143,6 +143,7 @@ class Fakes:
             self.sent.append((int(form["chat_id"]), form["text"], json.loads(form.get("reply_markup", "null"))))
         elif method == "editMessageText":
             self.edits.append(form["text"])
+            self.keyboards.append(json.loads(form.get("reply_markup", "{}")).get("inline_keyboard"))
         elif method == "getChat":
             who = int(form["chat_id"])
             current = self.report(who)
@@ -461,33 +462,22 @@ def test_own_photo_set_just_after_the_card_is_not_taken_for_it(tmp_path):
     go(t())
 
 
-async def pick_album_art(f):
-    f.text(OWNER, "/style")
-    await f.says(OWNER, "How should songs show up")
-    f.tap(OWNER, "style:art")
-    await f.says(OWNER, "uses the Album art style")
-
-
-def corner(image):
+def own_colours(image):
     r, _, b = Image.open(io.BytesIO(image)).convert("RGB").getpixel((20, 20))
-    return "own photo" if b > r else "album art"
+    return b > r
 
 
 def test_songs_over_your_own_photo(tmp_path):
     async def t():
         async with world(tmp_path, 18300) as f:
             await card_up(f)
-            assert corner(f.images["card-1"]) == "own photo"  # what everybody starts with
+            assert own_colours(f.images["card-1"])  # what everybody starts with
             for n, song in ((2, "Two"), (3, "Three")):
                 f.song = (song, True)
                 await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
                 # Drawn on their real photo, never on the last card
                 expected = card.render(Track(song, song, ["Someone"], None), jpeg(), jpeg(f.own))
                 assert card.is_card(f.images[f"card-{n}"], card.fingerprint(*expected))
-            await pick_album_art(f)
-            f.song = ("Four", True)
-            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "album art")
-            assert corner(f.images["card-4"]) == "album art"
             f.song = None
             await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
     go(t())
@@ -499,20 +489,29 @@ def test_rain(tmp_path):
         async with world(tmp_path, 18400) as f:
             await set_up_owner(f)
             f.tap(OWNER, "style:rain")
-            await f.says(OWNER, "uses the Rain style")
+            await f.until(lambda: any("when you play something" in x for x in f.edits), "told when")
             for n, song in ((1, "One"), (2, "Two")):
                 f.song = (song, True)
                 await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
             assert f.moving == 2
-            f.no_videos, f.song = True, ("Three", True)
-            await f.until(lambda: f.photos[OWNER] == ["card-3", "owner-own"], "a still card when videos are refused")
+            f.tap(OWNER, "style:rain")  # already on
+            f.tap(OWNER, "style:art")   # an old button
+            f.tap(OWNER, "style:photo")
+            await f.until(lambda: f.photos[OWNER] == ["card-3", "owner-own"], "the same song, now without rain")
             assert f.moving == 2
+            f.tap(OWNER, "style:rain")
+            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "and with it again")
+            assert f.moving == 3 and sum("Changing your photo now" in x for x in f.edits) == 2 and len(f.edits) == 3
+            assert [b[0]["text"] for b in f.keyboards[-1]] == ["My photo", "✓ My photo with rain"]
+            f.no_videos, f.song = True, ("Three", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-5", "owner-own"], "a still card when videos are refused")
+            assert f.moving == 3
             (tmp_path / "rain.mp4").write_bytes(b"broken")
             f.no_videos, f.song = False, ("Four", True)
-            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "a still card when the clip is broken")
+            await f.until(lambda: f.photos[OWNER] == ["card-6", "owner-own"], "a still card when the clip is broken")
             f.song = None
             await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
-            assert f.moving == 2 and not any("paused" in x for x in f.texts(OWNER))
+            assert f.moving == 3 and not any("paused" in x for x in f.texts(OWNER))
     go(t())
 
 
@@ -524,14 +523,21 @@ def test_who_is_offered_rain(tmp_path, n, clip):
         async with world(tmp_path, 18410 + 10 * n, access="open") as f:
             def style(premium):
                 who = {"id": ANN, "first_name": "Ann", "is_premium": premium}
-                f.push(message={"message_id": 1, "chat": {"id": ANN, "type": "private"}, "text": "/style", "from": who})
+
+                def text(words):
+                    f.push(message={"message_id": 1, "chat": {"id": ANN, "type": "private"}, "text": words, "from": who})
+                text("/style")
                 f.push(callback_query={"id": "q", "from": who, "data": "style:rain", "message": {"message_id": 7}})
-                f.text(ANN, "/privacy")  # answered last
+                text("/privacy")  # answered last
             for count, premium in ((1, False), (2, True)):
                 style(premium)
                 await f.until(lambda: sum("What Sonora stores" in x for x in f.texts(ANN)) == count, "answered")
-                offered = "running down" in [x for x in f.texts(ANN) if "How should" in x][-1]
-                assert offered == any("Rain style" in x for x in f.texts(ANN)) == (premium and clip)
+                can = premium and clip
+                assert any("How should your photo" in x for x in f.texts(ANN)) == can
+                assert (f.edits != []) == can
+                menus = [form for m, form in f.calls if m == "setMyCommands"]
+                assert ('"style"' in menus[-1]["commands"] and json.loads(menus[-1]["scope"])["chat_id"] == ANN) == can
+                assert any("With Telegram Premium" in x for x in f.texts(ANN)) == clip
     go(t())
 
 
@@ -562,11 +568,11 @@ def test_cards_are_recognised_and_own_photos_never_are(tmp_path, cover):
     for title in ("I", "The Long Way Round to the Harbour (Live at the Pier) [feat. Mira Vale]"):
         song = Track("x", title, ["U"], None)
         for own in (0, 8, 25, 60, 105, 128, 180, 255):
-            for photo in (None, jpeg((own,) * 3)):
+            for photo in (jpeg((own,) * 3),):
                 image, text = card.render(song, jpeg(cover), photo)
                 looks = card.fingerprint(image, text)
                 assert card.is_card(telegram(image, 60), looks)
-                if photo and own in (0, 105, 255):
+                if own in (0, 105, 255):
                     assert card.is_card(telegram(first_frame(card.rain(image, text, str(tmp_path / "rain.mp4"))), 60), looks)
                 for change in (-12, 0, 12):  # the same photo again, or a bit lighter or darker
                     other = jpeg((max(0, min(255, own + change)),) * 3)
@@ -582,19 +588,20 @@ def test_own_photo_that_wont_download_is_tried_again(tmp_path):
             assert f.cards == 0 and f.photos[OWNER] == ["owner-own"]
             f.broken = set()
             await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card once it downloads")
-            assert corner(f.images["card-1"]) == "own photo"
+            assert own_colours(f.images["card-1"])
     go(t())
 
 
-def test_older_database_keeps_album_art_but_newcomers_start_with_their_photo(tmp_path):
+def test_album_art_is_gone_from_older_databases(tmp_path):
     path, key = str(tmp_path / "x.db"), Fernet.generate_key()
     store = Store(path, key)
     store.ensure(ANN, "Ann")
-    store.db.execute("ALTER TABLE users DROP COLUMN style")
+    store.ensure(OWNER, "Owner")
+    store.update(OWNER, style="rain")
+    store.update(ANN, style="art")
     store.close()
     store = Store(path, key)
-    assert store.get(ANN)["style"] == "art"
-    assert store.ensure(OWNER, "Owner")["style"] == "photo"
+    assert store.get(ANN)["style"] == "photo" and store.get(OWNER)["style"] == "rain"
     store.close()
 
 
@@ -634,11 +641,9 @@ def test_chaos(tmp_path, seed):
         f.own = r.choice([(20, 90, 160), (245, 245, 245), (40, 40, 40), (4, 4, 4)])
         async with world(tmp_path, port, f):
             await set_up_owner(f)
-            if seed % 3 == 1:
-                await pick_album_art(f)
-            elif seed % 3 == 2:
+            if seed % 2:
                 f.tap(OWNER, "style:rain")
-                await f.says(OWNER, "uses the Rain style")
+                await f.until(lambda: f.edits, "rain on")
         for _ in range(4):
             async with world(tmp_path, port, f):  # leaving this block kills the bot wherever it is
                 for _ in range(r.randint(3, 14)):
@@ -660,7 +665,7 @@ def test_chaos(tmp_path, seed):
                     elif act in ("pause", "resume"):
                         f.text(OWNER, "/" + act)
                     elif act == "style":
-                        f.tap(OWNER, r.choice(["style:art", "style:photo", "style:rain"]))
+                        f.tap(OWNER, r.choice(["style:photo", "style:rain"]))
                     elif act == "fault":
                         f.faults.append(r.choice(["reply lost", "connection lost", "never happened", "too many"]))
                     await asyncio.sleep(r.choice([0, .01, .04, .1, .2, .5]))
@@ -862,7 +867,7 @@ def test_cards_draw_every_script(title, artist):
     for path, text in ((card.FONT_BOLD, title), (card.FONT_REGULAR, artist)):
         chosen = card.pick_font(path, 40, text).path
         assert {ord(c) for c in text if not c.isspace()} <= card._characters(chosen), chosen
-    assert Image.open(io.BytesIO(card.render(Track("x", title, [artist], None), jpeg())[0])).size == (800, 800)
+    assert Image.open(io.BytesIO(card.render(Track("x", title, [artist], None), jpeg(), jpeg())[0])).size == (800, 800)
 
 
 def test_no_boxes_for_by():
