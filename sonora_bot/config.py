@@ -31,6 +31,12 @@ class Config:
     spotify_accounts: str = "https://accounts.spotify.com"
 
     @property
+    def rain_clip(self):
+        """A short loop of rain on black, kept beside the database. Without one there's no Rain style."""
+        path = os.path.join(os.path.dirname(self.db_path), "rain.mp4")
+        return path if os.path.exists(path) else None
+
+    @property
     def redirect_uri(self):
         return self.public_url + "/spotify/callback"
 

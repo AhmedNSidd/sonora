@@ -184,19 +184,27 @@ class Updater:
                                          "add one.")
             return self.cfg.poll
         try:
-            photo = await self.tg.download(base[1]) if self.store.get(uid)["style"] == "photo" else None
+            style = self.store.get(uid)["style"]
+            photo = await self.tg.download(base[1]) if style != "art" else None
             image, text = await asyncio.to_thread(card.render, track, art, photo)
         except (TelegramError, OSError) as e:
             log.warning("%s: couldn't make a card, trying again soon: %s", uid, e)
             return self.cfg.fresh_after
         looks = await asyncio.to_thread(card.fingerprint, image, text)
+        video = await self._rain(uid, image, text) if style == "rain" and self.cfg.rain_clip else None
         user = self.store.get(uid)
         if user["paused"] or user["status"] != "approved" or not user["conn_id"]:
             return 0
         self.store.update(uid, card="setting", card_photo=None, base_photo=base[0], card_print=looks,
                           track_id=track.id, last_update=time.time())
         try:
-            await self.tg.set_photo(user["conn_id"], image)
+            try:
+                await self.tg.set_photo(user["conn_id"], image, video)
+            except TelegramError as e:
+                if not video or e.code != 400:
+                    raise
+                log.warning("%s: no moving card, using a still one: %s", uid, e)  # refused, so nothing changed
+                await self.tg.set_photo(user["conn_id"], image)
         except TelegramError as e:
             if e.refused:
                 self._forget_card(uid)
@@ -209,6 +217,13 @@ class Updater:
         self.store.update(uid, card="up", card_photo=photo[0])
         log.info("%s: card up", uid)
         return self.cfg.update_cooldown
+
+    async def _rain(self, uid, image, text):
+        """The card with rain on it, or None to use the still one."""
+        try:
+            return await asyncio.to_thread(card.rain, image, text, self.cfg.rain_clip)
+        except Exception as e:
+            log.warning("%s: couldn't add rain: %s", uid, e)
 
     async def _take_down(self, uid):
         """Remove our card, which brings their own photo back."""

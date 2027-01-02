@@ -10,6 +10,7 @@ import time
 import urllib.parse
 
 import aiohttp
+import av
 import pytest
 from aiohttp import web
 from cryptography.fernet import Fernet
@@ -31,6 +32,28 @@ def jpeg(color=(180, 60, 40)):
     return out.getvalue()
 
 
+def first_frame(video):
+    with av.open(io.BytesIO(video)) as v:
+        assert [s.type for s in v.streams] == ["video"]
+        out = io.BytesIO()
+        next(v.decode(video=0)).to_image().save(out, "JPEG", quality=90)
+        return out.getvalue()
+
+
+def add_rain(tmp_path):
+    """A tiny rain clip, beside the database."""
+    with av.open(str(tmp_path / "rain.mp4"), "w") as clip:
+        stream = clip.add_stream("libx264", rate=30)
+        stream.width = stream.height = 800
+        stream.pix_fmt = "yuv420p"
+        for n in range(3):
+            drop = Image.new("RGB", (800, 800))
+            for x in range(20, 800, 60):
+                drop.paste((255, 255, 255), (x, (x * 7 + n * 30) % 780, x + 4, (x * 7 + n * 30) % 780 + 20))
+            clip.mux(stream.encode(av.VideoFrame.from_image(drop)))
+        clip.mux(stream.encode())
+
+
 class Fakes:
     def __init__(self):
         self.updates, self.sent, self.edits, self.calls = [], [], [], []
@@ -47,6 +70,7 @@ class Fakes:
         self.wrong, self.unlucky, self.removed = [], [], 0
         self.faults = []                # how the next photo changes go wrong
         self.rights = True
+        self.moving, self.no_videos = 0, False  # cards that were videos, and whether Telegram refuses them
         self.song = None
         self.playing_status = 200
         self.refresh_ok = True
@@ -133,8 +157,15 @@ class Fakes:
             self.stale[uid] = (self.photos[uid][0] if self.photos[uid] else None, self.lag)
             image = None
             if method.startswith("set"):
-                assert json.loads(form["photo"]) == {"type": "static", "photo": "attach://card"}
-                image = form["card"].file.read()
+                photo, image = json.loads(form["photo"]), form["card"].file.read()
+                if photo["type"] == "animated":
+                    assert photo == {"type": "animated", "animation": "attach://card", "main_frame_timestamp": 0}
+                    if self.no_videos:
+                        return fail(400, "Bad Request: no videos")
+                    self.moving += 1
+                    image = first_frame(image)
+                else:
+                    assert photo == {"type": "static", "photo": "attach://card"}
                 assert Image.open(io.BytesIO(image)).size == (800, 800)
             fault = self.faults.pop(0) if self.faults else None
             if fault == "too many":
@@ -458,6 +489,48 @@ def test_songs_over_your_own_photo(tmp_path):
     go(t())
 
 
+def test_rain(tmp_path):
+    async def t():
+        add_rain(tmp_path)
+        async with world(tmp_path, 18400) as f:
+            await set_up_owner(f)
+            f.tap(OWNER, "style:rain")
+            await f.says(OWNER, "uses the Rain style")
+            for n, song in ((1, "One"), (2, "Two")):
+                f.song = (song, True)
+                await f.until(lambda: f.photos[OWNER] == [f"card-{n}", "owner-own"], song)
+            assert f.moving == 2
+            f.no_videos, f.song = True, ("Three", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-3", "owner-own"], "a still card when videos are refused")
+            assert f.moving == 2
+            (tmp_path / "rain.mp4").write_bytes(b"broken")
+            f.no_videos, f.song = False, ("Four", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-4", "owner-own"], "a still card when the clip is broken")
+            f.song = None
+            await f.until(lambda: f.photos[OWNER] == ["owner-own"], "own photo back")
+            assert f.moving == 2 and not any("paused" in x for x in f.texts(OWNER))
+    go(t())
+
+
+@pytest.mark.parametrize("n,clip", list(enumerate([True, False])))
+def test_who_is_offered_rain(tmp_path, n, clip):
+    async def t():
+        if clip:
+            add_rain(tmp_path)
+        async with world(tmp_path, 18410 + 10 * n, access="open") as f:
+            def style(premium):
+                who = {"id": ANN, "first_name": "Ann", "is_premium": premium}
+                f.push(message={"message_id": 1, "chat": {"id": ANN, "type": "private"}, "text": "/style", "from": who})
+                f.push(callback_query={"id": "q", "from": who, "data": "style:rain", "message": {"message_id": 7}})
+                f.text(ANN, "/privacy")  # answered last
+            for count, premium in ((1, False), (2, True)):
+                style(premium)
+                await f.until(lambda: sum("What Sonora stores" in x for x in f.texts(ANN)) == count, "answered")
+                offered = "running down" in [x for x in f.texts(ANN) if "How should" in x][-1]
+                assert offered == any("Rain style" in x for x in f.texts(ANN)) == (premium and clip)
+    go(t())
+
+
 @pytest.mark.parametrize("n,own", list(enumerate([(20, 90, 160), (245, 245, 245), (40, 40, 40), (4, 4, 4)])))
 def test_copy_of_your_own_photo_is_not_taken_for_the_card(tmp_path, n, own):
     """The new photo looks just like the old one, so only the darkening and the text tell it from the card."""
@@ -480,7 +553,8 @@ def telegram(image, quality=80):
 
 
 @pytest.mark.parametrize("cover", [(180, 60, 40), (0, 0, 0), (255, 255, 255), (90, 90, 90)])
-def test_cards_are_recognised_and_own_photos_never_are(cover):
+def test_cards_are_recognised_and_own_photos_never_are(tmp_path, cover):
+    add_rain(tmp_path)
     for title in ("I", "The Long Way Round to the Harbour (Live at the Pier) [feat. Mira Vale]"):
         song = Track("x", title, ["U"], None)
         for own in (0, 8, 25, 60, 105, 128, 180, 255):
@@ -488,6 +562,8 @@ def test_cards_are_recognised_and_own_photos_never_are(cover):
                 image, text = card.render(song, jpeg(cover), photo)
                 looks = card.fingerprint(image, text)
                 assert card.is_card(telegram(image, 60), looks)
+                if photo and own in (0, 105, 255):
+                    assert card.is_card(telegram(first_frame(card.rain(image, text, str(tmp_path / "rain.mp4"))), 60), looks)
                 for change in (-12, 0, 12):  # the same photo again, or a bit lighter or darker
                     other = jpeg((max(0, min(255, own + change)),) * 3)
                     assert card.difference(other, looks)[1] > 1.5 * card.CLOSE, (own, change)
@@ -549,12 +625,16 @@ def test_chaos(tmp_path, seed):
     async def t():
         r, port = random.Random(seed), 19000 + 10 * (seed % 400)
         f, own = Fakes(), 0
+        add_rain(tmp_path)
         f.keep = r.choice([CACHE, .4])
         f.own = r.choice([(20, 90, 160), (245, 245, 245), (40, 40, 40), (4, 4, 4)])
         async with world(tmp_path, port, f):
             await set_up_owner(f)
-            if seed % 2:
+            if seed % 3 == 1:
                 await pick_album_art(f)
+            elif seed % 3 == 2:
+                f.tap(OWNER, "style:rain")
+                await f.says(OWNER, "uses the Rain style")
         for _ in range(4):
             async with world(tmp_path, port, f):  # leaving this block kills the bot wherever it is
                 for _ in range(r.randint(3, 14)):
@@ -576,11 +656,11 @@ def test_chaos(tmp_path, seed):
                     elif act in ("pause", "resume"):
                         f.text(OWNER, "/" + act)
                     elif act == "style":
-                        f.tap(OWNER, r.choice(["style:art", "style:photo"]))
+                        f.tap(OWNER, r.choice(["style:art", "style:photo", "style:rain"]))
                     elif act == "fault":
                         f.faults.append(r.choice(["reply lost", "connection lost", "never happened", "too many"]))
                     await asyncio.sleep(r.choice([0, .01, .04, .1, .2, .5]))
-        print(f"CHAOS cards={f.cards} removed={f.removed} unlucky={len(f.unlucky)} wrong={len(f.wrong)}")
+        print(f"CHAOS cards={f.cards} moving={f.moving} removed={f.removed} unlucky={len(f.unlucky)} wrong={len(f.wrong)}")
     go(t())
 
 

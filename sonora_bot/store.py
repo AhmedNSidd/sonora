@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     needs_login INTEGER NOT NULL DEFAULT 0,
     warned_day TEXT,
     track_id TEXT,                           -- song on the card right now
-    style TEXT NOT NULL DEFAULT 'photo',     -- what cards are drawn over: art or photo (their own)
+    style TEXT NOT NULL DEFAULT 'photo',     -- what cards are drawn over: art, photo (their own) or rain (theirs, moving)
     card TEXT NOT NULL DEFAULT 'none',       -- none, setting, up, removing (see updater.py)
     card_photo TEXT,                         -- Telegram's id for the card
     base_photo TEXT,                         -- the photo that was there before it

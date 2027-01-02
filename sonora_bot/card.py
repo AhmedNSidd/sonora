@@ -5,8 +5,9 @@ import os
 import re
 import struct
 
+import av
 from fontTools.ttLib import TTCollection, TTFont
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTS = os.path.join(ROOT, "fonts")
@@ -144,6 +145,26 @@ def _cover(art, title, artists):
     logo = _logo(120 * Q)
     img.paste(logo, ((SIZE * Q - logo.width) // 2, y + 36 * Q), logo)
     return img, (120 * Q, 505 * Q, 680 * Q, y + 25 * Q)
+
+
+def rain(image, text, clip):
+    """A My photo card as a short looping video, with rain running down it. The clip is rain on black. It stays off the
+    panel, so the song is easy to read and the card is recognised by its text like any other."""
+    still, size = _open(image), (SIZE, SIZE)
+    box = (110, text[1] - 12, 690, text[3] + 12)  # the panel, as _glass draws it
+    panel, mask = still.crop(box), Image.new("L", (box[2] - box[0], box[3] - box[1]))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), 30, fill=255)
+    out = io.BytesIO()
+    with av.open(clip) as drops, av.open(out, "w", format="mp4") as video:
+        source = drops.streams.video[0]
+        stream = video.add_stream("libx264", rate=source.average_rate, options={"crf": "20", "preset": "veryfast"})
+        stream.width, stream.height, stream.pix_fmt = *size, "yuv420p"
+        for drop in drops.decode(source):
+            frame = ImageChops.screen(still, drop.to_image().resize(size))
+            frame.paste(panel, box, mask)
+            video.mux(stream.encode(av.VideoFrame.from_image(frame)))
+        video.mux(stream.encode())
+    return out.getvalue()
 
 
 # Telling our card from someone's own photo, after Telegram has resized and recompressed it. The whole picture has

@@ -26,8 +26,8 @@ class Telegram:
         for key, value in params.items():
             if value is not None:
                 form.add_field(key, value if isinstance(value, str) else json.dumps(value))
-        for name, data in (files or {}).items():
-            form.add_field(name, data, filename=name + ".jpg", content_type="image/jpeg")
+        for name, (data, kind) in (files or {}).items():
+            form.add_field(name, data, filename=f"{name}.{kind.split('/')[1]}", content_type=kind)
         try:
             async with self.session.post(self._url + method, data=form if params or files else None,
                                          timeout=aiohttp.ClientTimeout(total=http_timeout)) as r:
@@ -66,9 +66,12 @@ class Telegram:
         except Exception as e:
             raise TelegramError(f"download: {type(e).__name__}") from None
 
-    async def set_photo(self, conn_id, jpeg):
-        await self.call("setBusinessAccountProfilePhoto", files={"card": jpeg}, http_timeout=60,
-                        business_connection_id=conn_id, photo={"type": "static", "photo": "attach://card"})
+    async def set_photo(self, conn_id, jpeg, video=None):
+        """Put up a card. With a video it moves, and its first frame is the still version."""
+        photo = ({"type": "animated", "animation": "attach://card", "main_frame_timestamp": 0} if video else
+                 {"type": "static", "photo": "attach://card"})
+        await self.call("setBusinessAccountProfilePhoto", http_timeout=60, business_connection_id=conn_id, photo=photo,
+                        files={"card": (video, "video/mp4") if video else (jpeg, "image/jpeg")})
 
     async def remove_photo(self, conn_id):
         """Removes whatever photo is current. Telegram has no way to name one, so only Updater._take_down,

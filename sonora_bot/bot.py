@@ -12,7 +12,7 @@ HELP = ("/start: see where you are and what's next\n/pause: put your own photo b
         "/resume: start showing songs again\n/style: show the song on your own photo, or the album art\n/reconnect: connect Spotify again\n"
         "/disconnect: leave Sonora and delete your data\n/privacy: what Sonora stores")
 
-STYLES = {"photo": "My photo", "art": "Album art"}
+STYLES = {"photo": "My photo", "art": "Album art", "rain": "Rain"}
 
 
 def button(text, data=None, url=None):
@@ -73,6 +73,11 @@ class Bot:
         if row["status"] not in ("approved", "leaving") and (user["id"] == self.cfg.owner_id or self.cfg.access == "open"):
             self.store.update(user["id"], status="approved")
 
+    def _styles(self, user):
+        """Rain moves, and only Telegram Premium shows that in chats. The owner can try it either way."""
+        rain = self.cfg.rain_clip and (user.get("is_premium") or user["id"] == self.cfg.owner_id)
+        return {style: name for style, name in STYLES.items() if style != "rain" or rain}
+
     async def on_text(self, user, text):
         uid, row = user["id"], self.store.get(user["id"])
         command = text.split()[0].split("@")[0].lower() if text.startswith("/") else None
@@ -86,10 +91,12 @@ class Bot:
             self.updater.wake(uid)
             await self.status(uid)
         elif command == "/style" and row["status"] == "approved":
+            styles = self._styles(user)
             await self.tg.send(uid, "How should songs show up?\n\n<b>My photo</b>: your own photo stays, with the song on a small "
-                                    "glass panel.\n<b>Album art</b>: the song's cover fills your photo.",
+                                    "glass panel.\n<b>Album art</b>: the song's cover fills your photo."
+                               + ("\n<b>Rain</b>: your own photo, with rain running down it." if "rain" in styles else ""),
                                [button(("✓ " if row["style"] == style else "") + name, f"style:{style}")
-                                for style, name in STYLES.items()])
+                                for style, name in styles.items()])
         elif command == "/reconnect" and row["status"] == "approved":
             await self.tg.send(uid, "Tap to connect Spotify again.", [self._connect_button(uid)])
         elif command == "/disconnect":
@@ -168,7 +175,7 @@ class Bot:
             self.store.update(uid, status="awaiting_email")
             await self.tg.send(uid, "What's the email on your Spotify account? Spotify makes the person running "
                                     "Sonora add each tester by email, so I'll pass it on to them.")
-        elif data.startswith("style:") and data[6:] in STYLES and row["status"] == "approved":
+        elif data.startswith("style:") and data[6:] in self._styles(query["from"]) and row["status"] == "approved":
             self.store.update(uid, style=data[6:])
             await self.tg.send(uid, f"Done. The next song uses the {STYLES[data[6:]]} style.")
         elif data == "leave":
