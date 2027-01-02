@@ -80,6 +80,9 @@ class Updater:
             wait = max(self.cfg.poll, min(left, self.cfg.poll * 2))  # nothing is asked of Spotify until then, but cards still come down
         except TelegramError as e:
             log.warning("%s: %s", uid, e)
+            if e.code == 429:
+                hour, day = self.store.limited("photo", str(e), e.retry_after or 0)
+                log.warning("Telegram's limit was hit. Photo changes: %s in the last 1-2 hours, %s in the last day", hour, day)
             wait = e.retry_after or (await self._recheck_connection(uid) if e.code in (400, 403) else self.cfg.poll)
         except SpotifyError as e:
             log.warning("%s: %s", uid, e)
@@ -127,18 +130,36 @@ class Updater:
             now = time.time()
             if track is None:
                 if now - user["last_played"] < cfg.restore_after:
-                    return cfg.poll
+                    return self._poll()
                 return await self._take_down(uid) or cfg.poll_idle
 
             self.store.update(uid, last_played=now)
             if track.id == user["track_id"]:
-                return next_look(track, cfg.poll)
-            wait = user["last_update"] + cfg.update_cooldown - now
+                return next_look(track, self._poll())
+            wait = user["last_update"] + self._cooldown() - now
             if wait > 0:
                 return wait
             if not track.art_url:
                 return cfg.poll
             return await self._show(uid, track)
+
+    # How fast to go
+
+    def _poll(self):
+        """Seconds between looks for someone who's listening: quick for a few people, slower as more join in."""
+        cfg, now = self.cfg, time.time()
+        if self.store.was_limited("spotify", cfg.careful_for):
+            return cfg.poll
+        people = self.store.active()
+        listening = sum(now - user["last_played"] < cfg.restore_after for user in people)
+        budget = cfg.spotify_budget / 60 - (len(people) - listening) / cfg.poll_idle  # a second, after those who aren't
+        fair = max(listening, 1) / budget if budget > 0 else cfg.poll
+        return min(cfg.poll, max(cfg.poll_fast, fair))
+
+    def _cooldown(self):
+        """Seconds between changes of someone's photo."""
+        slow = self.store.was_limited("photo", self.cfg.careful_for)
+        return self.cfg.update_cooldown if slow else min(self.cfg.update_cooldown, self.cfg.cooldown_fast)
 
     # Looking at photos
 
@@ -212,6 +233,7 @@ class Updater:
         self.store.update(uid, card="setting", card_photo=None, base_photo=base[0], card_print=looks,
                           track_id=track.id, last_update=time.time())
         try:
+            self.store.count("photo")
             try:
                 await self.tg.set_photo(user["conn_id"], image, video)
             except TelegramError as e:
@@ -230,7 +252,7 @@ class Updater:
             return self._not_fresh(uid)  # _resolve looks again
         self.store.update(uid, card="up", card_photo=photo[0])
         log.info("%s: card up", uid)
-        return self.cfg.update_cooldown
+        return self._cooldown()
 
     async def _rain(self, uid, image, text):
         """The card with rain on it, or None to use the still one."""
@@ -264,6 +286,7 @@ class Updater:
 
         # Nothing slow may come between the look above and the removal
         self.store.update(uid, card="removing")
+        self.store.count("photo")
         try:
             await self.tg.remove_photo(user["conn_id"])
         except TelegramError as e:

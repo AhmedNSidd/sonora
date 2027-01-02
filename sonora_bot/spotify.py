@@ -37,8 +37,8 @@ class Track:
 
 
 class Spotify:
-    def __init__(self, session, cfg):
-        self.session, self.cfg = session, cfg
+    def __init__(self, session, cfg, store):
+        self.session, self.cfg, self.store = session, cfg, store
         self.paused_until = 0.0
 
     def login_url(self, state):
@@ -49,6 +49,7 @@ class Spotify:
     async def _request(self, method, url, **kw):
         if time.time() < self.paused_until:
             raise Limited("waiting for Spotify's limit to clear")
+        self.store.count("spotify")
         try:
             async with self.session.request(method, url, timeout=aiohttp.ClientTimeout(total=20), **kw) as r:
                 body = {}
@@ -65,7 +66,9 @@ class Spotify:
                     self.paused_until = time.time() + max(wait, 1)
                     reason = (body.get("error") or {}) if isinstance(body, dict) else {}
                     reason = reason.get("reason", "rate limit") if isinstance(reason, dict) else "rate limit"
-                    log.warning("Spotify's limit was hit (%s): nothing more for %.0f seconds", reason, wait)
+                    hour, day = self.store.limited("spotify", reason, wait)
+                    log.warning("Spotify's limit was hit (%s): nothing more for %.0f seconds. Requests: %s in the last "
+                                "1-2 hours, %s in the last day", reason, wait, hour, day)
                     raise Limited(f"Spotify's limit was hit; waiting {wait:.0f}s")
                 return r.status, body
         except (aiohttp.ClientError, TimeoutError) as e:

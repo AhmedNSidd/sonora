@@ -19,13 +19,18 @@ class Config:
     db_path: str = "/data/sonora.db"
     port: int = 8080
     # Seconds
-    poll: float = 30                # at most; sooner when the song is about to end. Spotify has an unpublished
-                                    # quota for all of a developer's apps together, and going over can mean hours out
+    poll: float = 30                # between looks at what someone's playing, at most
+    poll_fast: float = 10           # and at least, while requests stay within spotify_budget
     poll_idle: float = 60           # once the normal photo is back; saves Spotify requests
     restore_after: float = 600      # silence before the normal photo comes back
-    update_cooldown: float = 120    # Telegram limits photo changes without saying how much; this pace has held up
+    update_cooldown: float = 120    # between changes of someone's photo, after Telegram has refused any for going too fast
+    cooldown_fast: float = 70       # and until then. No lower: taking a card down needs fresh_after to have passed
     settle: float = 1               # between looks while Telegram catches up with a photo change
     fresh_after: float = 65         # Telegram may repeat its last answer about a photo for 60 seconds
+    # Spotify requests a minute for everyone together. Its real quota is unpublished, shared by all of a developer's
+    # apps, and going over it can mean hours without songs. See the usage and limits tables for how we're doing.
+    spotify_budget: float = 12
+    careful_for: float = 7 * 86400  # how long to go at the slow speeds after Spotify or Telegram says it's too much
     # Overridden by the tests
     telegram_api: str = "https://api.telegram.org"
     spotify_api: str = "https://api.spotify.com"
@@ -60,4 +65,5 @@ def from_env():
     if access not in ("invite", "open"):
         sys.exit("ACCESS must be invite or open.")
     return Config(**values, access=access, max_users=int(os.environ.get("MAX_USERS", "5")),
+                  spotify_budget=float(os.environ.get("SPOTIFY_BUDGET", "12")),
                   db_path=os.environ.get("DB_PATH", "/data/sonora.db"))

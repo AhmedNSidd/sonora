@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import sqlite3
 import time
 import urllib.parse
 
@@ -21,7 +22,7 @@ from sonora_bot.__main__ import run
 from sonora_bot.config import Config
 from sonora_bot.spotify import Track
 from sonora_bot.store import Store
-from sonora_bot.updater import next_look
+from sonora_bot.updater import Updater, next_look
 
 OWNER, ANN = 1, 2
 CACHE = .06  # how long the stand-in Telegram repeats an answer; 60 seconds for the real one
@@ -773,6 +774,9 @@ def test_long_spotify_limit(tmp_path):
             asked = f.asked_spotify
             await asyncio.sleep(.5)
             assert f.asked_spotify == asked  # and Spotify is left alone
+            db = sqlite3.connect(tmp_path / "t.db")
+            what, reason, wait, hour, day = db.execute("SELECT what, reason, wait, last_hour, last_day FROM limits").fetchone()
+            assert (what, reason, wait) == ("spotify", "QUOTA_EXCEEDED", 60000) and hour == day >= asked
             assert sum("limiting Sonora for the next 16.7 hours" in x for x in f.texts(OWNER)) == 1
     go(t())
 
@@ -782,6 +786,40 @@ def test_looks_again_when_the_song_ends():
         return next_look(Track("x", "x", [], None, left), 30)
     assert [song(x) for x in (200, 29, 10, 1)] == [30, 30, 12, 5]
     assert song(0) == song(-3) == song(None) == 30  # stuck at the end, or Spotify didn't say
+
+
+def test_speed_shares_a_budget_and_slows_after_a_limit(tmp_path):
+    cfg = Config("tok", OWNER, "id", "sec", "key", "https://sonora.test", db_path=str(tmp_path / "x.db"))
+    store = Store(cfg.db_path, Fernet.generate_key())
+    updater = Updater(cfg, store, None, None)
+    speeds = []
+    for uid in range(1, 7):
+        store.ensure(uid, "x")
+        store.update(uid, status="approved", conn_id="c", can_photo=1, token=b"x", last_played=time.time())
+        speeds.append(round(updater._poll()))
+    assert speeds == [10, 10, 15, 20, 25, 30]  # never more than 12 requests a minute
+    for uid in range(3, 7):
+        store.update(uid, last_played=0)  # the other four stop, and are looked at once a minute each
+    assert round(updater._poll()) == 15
+    assert updater._cooldown() == 70
+    store.limited("photo", "Too Many Requests", 30)
+    assert updater._cooldown() == 120 and round(updater._poll()) == 15
+    store.limited("spotify", "QUOTA_EXCEEDED", 30)
+    assert updater._poll() == 30
+    store.db.execute("UPDATE limits SET at=at-?", (8 * 86400,))
+    assert updater._cooldown() == 70 and round(updater._poll()) == 15
+    store.close()
+
+
+def test_telegram_limit_is_noted(tmp_path):
+    async def t():
+        async with world(tmp_path, 18440) as f:
+            await set_up_owner(f)
+            f.faults, f.song = ["too many"], ("One", True)
+            await f.until(lambda: f.photos[OWNER] == ["card-1", "owner-own"], "card after the wait")
+            db = sqlite3.connect(tmp_path / "t.db")
+            assert db.execute("SELECT what, last_day FROM limits").fetchall() == [("photo", 1)]
+    go(t())
 
 
 def test_places_run_out(tmp_path):

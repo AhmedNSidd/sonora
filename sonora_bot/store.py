@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS logins (
     user_id INTEGER NOT NULL,
     created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS usage (           -- how many requests we make, to learn what Spotify and Telegram allow
+    hour INTEGER NOT NULL,                   -- hours since 1970
+    what TEXT NOT NULL,                      -- spotify or photo
+    count INTEGER NOT NULL,
+    PRIMARY KEY (hour, what)
+);
+CREATE TABLE IF NOT EXISTS limits (          -- each time one of them said it was too much
+    at REAL NOT NULL,
+    what TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    wait REAL NOT NULL,                      -- seconds they told us to wait
+    last_hour INTEGER NOT NULL,              -- requests in the last one to two hours, and day
+    last_day INTEGER NOT NULL
+);
 """
 LOGIN_TTL = 30 * 60
 
@@ -90,6 +104,24 @@ class Store:
 
     def with_token(self):
         return self.db.execute("SELECT * FROM users WHERE token IS NOT NULL").fetchall()
+
+    # What Spotify and Telegram allow
+    def count(self, what):
+        self.db.execute("INSERT INTO usage VALUES (?, ?, 1) ON CONFLICT(hour, what) DO UPDATE SET count=count+1",
+                        (int(time.time() // 3600), what))
+
+    def used(self, what, hours):
+        """Requests in this clock hour and the ones before it."""
+        return self.db.execute("SELECT COALESCE(SUM(count), 0) FROM usage WHERE what=? AND hour>?",
+                               (what, int(time.time() // 3600) - hours)).fetchone()[0]
+
+    def limited(self, what, reason, wait):
+        hour, day = self.used(what, 2), self.used(what, 24)
+        self.db.execute("INSERT INTO limits VALUES (?, ?, ?, ?, ?, ?)", (time.time(), what, reason, wait, hour, day))
+        return hour, day
+
+    def was_limited(self, what, since):
+        return bool(self.db.execute("SELECT 1 FROM limits WHERE what=? AND at>?", (what, time.time() - since)).fetchone())
 
     # Spotify logins
     def save_token(self, user_id, token):

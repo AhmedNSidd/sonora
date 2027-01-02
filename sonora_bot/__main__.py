@@ -17,7 +17,7 @@ async def run(cfg):
     async with aiohttp.ClientSession() as session:
         store = Store(cfg.db_path, cfg.encryption_key)
         tg = Telegram(session, cfg.bot_token, cfg.telegram_api)
-        spotify = Spotify(session, cfg)
+        spotify = Spotify(session, cfg, store)
         updater = Updater(cfg, store, tg, spotify)
         bot = Bot(cfg, store, tg, updater)
         runner = web.AppRunner(Web(cfg, store, spotify, updater, bot).app(), access_log=None)
